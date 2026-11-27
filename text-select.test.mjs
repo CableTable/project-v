@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { chromium } from 'playwright';
 import { pressAction, selectedText } from './web/text-select.js';
 
 // two spans on one line (x 10-50 and 70-120, y 0-10), one on the next line
@@ -56,4 +60,98 @@ test('copy: a selection ending at a line end has no trailing break; no text = no
 
 test('copy: a page with no selected text adds no blank line', () => {
   assert.equal(selectedText([[line('a', true, [0, 1])], [], [line('b', false, [0, 1])]]), 'a\nb');
+});
+
+// T21: the real app in Edge (installed on Windows; CI downloads no Playwright browser). W has almost no side bearings: its ink is the run's edge.
+const TEXT = 'W Part Number: S-444-08050 W', LEFT = 20, SIZE = 14, TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript' };
+
+test('T21: text layer boxes match the drawn glyphs, a selection paints no text of its own, copy = the dragged text', { timeout: 60_000 }, async (t) => {
+  const pdf = await PDFDocument.create(), page = pdf.addPage([300, 100]);
+  const fonts = [await pdf.embedFont(StandardFonts.HelveticaBold), await pdf.embedFont(StandardFonts.TimesRoman)];
+  fonts.forEach((font, k) => page.drawText(TEXT, { x: LEFT, y: 70 - 40 * k, size: SIZE, font }));
+  const data = Buffer.from(await pdf.save()).toString('base64');
+
+  const server = createServer(async (req, res) => {
+    try {
+      const body = await readFile(new URL('./web' + new URL(req.url, 'http://x').pathname, import.meta.url));
+      res.writeHead(200, { 'content-type': TYPES[req.url.split('.').pop()] ?? 'application/octet-stream' }).end(body);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ channel: 'msedge' });
+  t.after(() => browser.close());
+  const tab = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await tab.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+  await tab.evaluate((b64) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 't21.pdf'));
+    document.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, data);
+
+  const spans = tab.locator('.find-text-layer span');
+  for (const zoom of [1, 2]) {
+    await tab.evaluate((width) => { // Fit width of a view this wide is exactly the zoom
+      const view = document.getElementById('view');
+      Object.assign(view.style, { flex: 'none', width: width + view.offsetWidth - view.clientWidth + 'px' });
+      document.getElementById('fitw').click();
+    }, 400 * zoom + 24);
+    await tab.waitForFunction((width) => document.querySelector('.pg canvas')?.width === width && document.querySelector('.find-text-layer span'), 400 * zoom);
+    assert.equal(await tab.locator('#zoom').textContent(), zoom * 100 + '%');
+    assert.equal(await spans.count(), 2);
+
+    const runs = await spans.evaluateAll((els) => els.map((span) => {
+      const canvas = span.closest('.pg').querySelector('canvas'), c = canvas.getBoundingClientRect(), box = span.getBoundingClientRect();
+      const k = canvas.width / c.width, top = Math.floor((box.top - c.top) * k), height = Math.ceil(box.height * k);
+      const px = canvas.getContext('2d').getImageData(0, top, canvas.width, height).data;
+      let left = Infinity, right = -1;
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i] > 160) continue; // not at least a third ink
+        const x = (i / 4) % canvas.width;
+        left = Math.min(left, x);
+        right = Math.max(right, x + 1);
+      }
+      return { box: { left: box.left - c.left, width: box.width }, ink: { left: left / k, width: (right - left) / k }, color: getComputedStyle(span).color };
+    }));
+    for (const { box, ink, color } of runs) {
+      assert.ok(Math.abs(box.left - ink.left) <= 1 && Math.abs(box.width - ink.width) <= 1, `zoom ${zoom}: span ${JSON.stringify(box)} vs glyphs ${JSON.stringify(ink)}`);
+      assert.equal(color, 'rgba(0, 0, 0, 0)');
+    }
+
+    for (const [k, font] of fonts.entries()) {
+      // drag across "Number", at where the PDF puts those glyphs on the canvas
+      const c = await tab.locator('.pg canvas').boundingBox(), span = await spans.nth(k).boundingBox();
+      const advance = (chars) => [...TEXT.slice(0, chars)].reduce((w, ch) => w + font.widthOfTextAtSize(ch, SIZE), 0); // per glyph: drawText kerns nothing
+      const x = (chars) => c.x + (LEFT + advance(chars)) * c.width / 300, y = span.y + span.height / 2;
+      const from = TEXT.indexOf('Number');
+      await tab.mouse.move(x(from) + 1, y);
+      await tab.mouse.down();
+      await tab.mouse.move(x(from + 6) - 1, y, { steps: 5 });
+      await tab.mouse.up();
+      const copied = await tab.evaluate(() => {
+        const clipboardData = new DataTransfer();
+        document.dispatchEvent(new ClipboardEvent('copy', { clipboardData, cancelable: true }));
+        return clipboardData.getData('text/plain');
+      });
+      assert.equal(copied, 'Number', `zoom ${zoom}, font ${k}`);
+
+      // with the canvas hidden only the highlight is left: one flat colour, no glyphs in a browser font
+      const picked = await tab.evaluate(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return { x: r.x + 1, y: r.y + 1, width: r.width - 2, height: r.height - 2 }; });
+      await tab.locator('.pg canvas').evaluate((el) => { el.style.visibility = 'hidden'; });
+      const shot = (await tab.screenshot({ clip: picked })).toString('base64');
+      await tab.locator('.pg canvas').evaluate((el) => { el.style.visibility = ''; });
+      const [spread, red] = await tab.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + b64;
+        await img.decode();
+        const canvas = new OffscreenCanvas(img.width, img.height), ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const px = ctx.getImageData(0, 0, img.width, img.height).data;
+        const channels = [0, 1, 2].map((ch) => Array.from({ length: px.length / 4 }, (_, i) => px[i * 4 + ch]));
+        return [Math.max(...channels.map((v) => Math.max(...v) - Math.min(...v))), px[0]];
+      }, shot);
+      assert.ok(spread <= 8, `zoom ${zoom}, font ${k}: the selection paints text of its own (colour spread ${spread})`); // 2: blend dithering
+      assert.ok(red < 230, 'the highlight shows');
+    }
+  }
 });

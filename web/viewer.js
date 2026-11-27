@@ -81,6 +81,7 @@ export function show(t) {
   }
   pages.replaceChildren(...t.slots);
   pages.style.setProperty('--scale-factor', t.zoom * PX_PER_PT);
+  pages.style.setProperty('--total-scale-factor', t.zoom * PX_PER_PT);
   thumbs.replaceChildren(...t.thumbEls);
   $('empty').hidden = true;
   view.hidden = false;
@@ -356,6 +357,7 @@ function setZoom(z, cx = view.clientWidth / 2, cy = view.clientHeight / 2) {
   t.lay = layout(t.doc, z);
   sizeSlots(t);
   pages.style.setProperty('--scale-factor', z * PX_PER_PT);
+  pages.style.setProperty('--total-scale-factor', z * PX_PER_PT);
   const after = slot.getBoundingClientRect();
   view.scrollTop = yOfAnchor(t.lay, a) - cy;
   view.scrollLeft += after.left + after.width * fraction - x;

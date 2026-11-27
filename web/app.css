@@ -56,6 +56,9 @@ input.fld{font:inherit;color:inherit;min-width:0;width:3ch;box-sizing:content-bo
 #view{cursor:grab}#view.panning{cursor:grabbing}
 .find-text-layer{position:absolute;top:0;left:0;line-height:1;text-size-adjust:none;transform-origin:0 0;user-select:text}
 .find-text-layer span,.find-text-layer br{position:absolute;color:transparent;white-space:pre;transform-origin:0 0;cursor:text}
+/* T21 (pdf.js pdf_viewer.css): the default selection paints the span text white in a browser font over the canvas glyphs */
+.find-text-layer ::selection{background:#1f6feb59;color:transparent}
+.find-text-layer br::selection{background:transparent}
 .find-text-layer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%)}
 .find-text-layer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%,-100%)}
 .find-text-layer[data-main-rotation="270"]{transform:rotate(270deg) translateX(-100%)}
