@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
 import { chromium } from 'playwright';
 import { pressAction, selectedText } from './web/text-select.js';
 
@@ -257,8 +257,14 @@ test('T22: Ctrl+] / Ctrl+[ and the two buttons turn every page and thumbnail, th
   await tab.fill('#page', '3');
   await tab.press('#page', 'Enter');
   const onTop = (i = 2) => tab.evaluate((i) => Math.round(document.querySelector(`.pg[data-i="${i}"]`).getBoundingClientRect().top - document.getElementById('view').getBoundingClientRect().top), i);
+  // page 3 is wider than tall as opened: wait until a key press has turned it (or turned it back)
+  const turnedIs = (down) => tab.waitForFunction((down) => {
+    const p = document.querySelector('.pg[data-i="2"]');
+    return p && (p.offsetHeight > p.offsetWidth) === down;
+  }, down, { timeout: 5000 });
   for (const turn of ['Control+BracketRight', 'Control+BracketLeft']) {
     await tab.keyboard.press(turn);
+    await turnedIs(turn === 'Control+BracketRight');
     assert.deepEqual([await onTop(), await tab.inputValue('#page'), await tab.textContent('#zoom')], [12, '3', '100%'], turn);
   }
   await tab.setViewportSize({ width: 700, height: 720 }); // narrow: a fit of the turned (100 pt wide) page stays under the 500% cap
@@ -268,15 +274,19 @@ test('T22: Ctrl+] / Ctrl+[ and the two buttons turn every page and thumbnail, th
     await tab.press('#page', 'Enter');
     const before = await tab.textContent('#zoom'), page = await tab.inputValue('#page'); // the page box: with several pages in view it need not be the one typed
     await tab.keyboard.press('Control+BracketRight');
+    await turnedIs(true);
     const gap = await tab.evaluate((side) => document.getElementById('view')['client' + side] - document.querySelector('.pg[data-i="2"]')['offset' + side], side);
     const after = await tab.textContent('#zoom');
     assert.ok(Math.abs(gap - 24) <= 1 && after !== before, `${button} after a turn: ${gap} px left over, zoom ${before} -> ${after}`);
     assert.deepEqual([await tab.inputValue('#page'), await onTop(page - 1)], [page, 12], `${button}: page`);    await tab.keyboard.press('Control+BracketLeft');
+    await turnedIs(false);
   }
 
   // not kept on reopen; no document, no turning
   await tab.keyboard.press('Control+BracketRight');
+  await turnedIs(true);
   await tab.keyboard.press('Control+w');
+  await tab.waitForFunction(() => document.getElementById('rotl').disabled && document.getElementById('rotr').disabled, null, { timeout: 5000 });
   assert.deepEqual([await tab.isDisabled('#rotl'), await tab.isDisabled('#rotr')], [true, true]);
   const again = await open(data);
   await again.waitForSelector('.pg canvas');
@@ -343,4 +353,43 @@ test('T22: on a page turned 90 degrees the text layer sits on the glyphs; select
   });
   const word = [from, from + 6].map((n) => along(fonts[0], n));
   assert.ok(hit.every((y, i) => Math.abs(y - word[i]) <= 2), `find hit ${hit} vs the drawn word ${word}`);
+});
+
+test('T22b: a page with its own /Rotate 90: select-or-pan follows the page turn plus the view turn', { timeout: 60_000 }, async (t) => {
+  const pdf = await PDFDocument.create(), page = pdf.addPage([300, 100]);
+  page.setRotation(degrees(90));
+  const sans = await pdf.embedFont(StandardFonts.Helvetica), serif = await pdf.embedFont(StandardFonts.TimesRoman);
+  // two runs on one line with a word gap (two fonts: two spans), a second line closer than a line height below
+  page.drawText('Hello', { x: LEFT, y: 60, size: SIZE, font: sans });
+  page.drawText('World', { x: LEFT + sans.widthOfTextAtSize('Hello', SIZE) + 8, y: 60, size: SIZE, font: serif });
+  page.drawText('Second line', { x: LEFT, y: 40, size: SIZE, font: sans });
+  const tab = await (await startApp(t)).open(Buffer.from(await pdf.save()).toString('base64'));
+  const box = (text) => tab.locator('.find-text-layer span', { hasText: text }).boundingBox();
+  const laidOut = (down) => tab.waitForFunction((down) => {
+    const c = document.querySelector('.pg canvas'), s = document.querySelector('.find-text-layer span')?.getBoundingClientRect();
+    return c && s && (c.height > c.width) === down && (s.height > s.width) === down;
+  }, down, { timeout: 5000 });
+  const press = async (x, y, to) => {
+    await tab.mouse.move(x, y);
+    await tab.mouse.down();
+    const panning = await tab.locator('#view').evaluate((el) => el.classList.contains('panning'));
+    if (to) await tab.mouse.move(...to, { steps: 5 });
+    await tab.mouse.up();
+    return panning;
+  };
+
+  await laidOut(true); // view turn 0: the lines run down the screen
+  await tab.keyboard.press('Control+BracketRight');
+  await laidOut(false); // 180 in all: level lines
+  const [upper, lower] = [await box('Hello'), await box('Second')].sort((a, b) => a.y - b.y);
+  assert.ok(lower.y - upper.y - upper.height > 1, `no room between the lines: ${JSON.stringify([upper, lower])}`);
+  assert.equal(await press((await box('Hello')).x + 5, (upper.y + upper.height + lower.y) / 2), true, 'a press between two lines pans');
+
+  await tab.keyboard.press('Control+BracketLeft');
+  await laidOut(true);
+  const hello = await box('Hello'), world = await box('World'), x = hello.x + hello.width / 2;
+  // just before "World": past pdf.js's own space span, so only the word-gap rule can choose select (Chromium itself highlights nothing from bare gap)
+  assert.equal(await press(x, world.y - 2), false, 'a press in a word gap selects');
+  assert.equal(await press(x, hello.y + 2, [x, world.y + world.height - 1]), false);
+  assert.match(await tab.evaluate(() => String(getSelection())), /Wor/, 'a drag along the line selects text');
 });

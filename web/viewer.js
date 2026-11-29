@@ -493,9 +493,9 @@ view.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !cur) return;
   const r = view.getBoundingClientRect();
   if (e.clientX - r.left >= view.clientWidth || e.clientY - r.top >= view.clientHeight) return; // a scrollbar: native
-  const spans = e.target.closest('.pg')?.querySelectorAll('.find-text-layer span:not(.markedContent)') ?? [];
-  // T22: on a page turned 90 / 270 the lines run down the screen: x and y swap, so a "word gap" is still along a line
-  const turned = cur.rot % 180, rects = Array.from(spans, (s) => {
+  const pg = e.target.closest('.pg'), spans = pg?.querySelectorAll('.find-text-layer span:not(.markedContent)') ?? [];
+  // T22: on a page turned 90 / 270 (its own /Rotate + the view's) the lines run down the screen: x and y swap, so a "word gap" is still along a line
+  const turned = ((cur.live.get(+pg?.dataset.i)?.page?.rotate ?? 0) + cur.rot) % 180, rects = Array.from(spans, (s) => {
     const b = s.getBoundingClientRect();
     return turned ? { left: b.top, right: b.bottom, top: b.left, bottom: b.right } : b;
   });
