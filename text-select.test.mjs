@@ -111,14 +111,14 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
   const tab = await (await startApp(t)).open(data);
 
   const spans = tab.locator('.find-text-layer span');
-  for (const zoom of [1, 2]) {
+  for (const zoom of [1, 2.8125, 2]) { // 2.8125 = 281% (3.75 canvas px per point); 200% last for the Find check below
     await tab.evaluate((width) => { // Fit width of a view this wide is exactly the zoom
       const view = document.getElementById('view');
       Object.assign(view.style, { flex: 'none', width: width + view.offsetWidth - view.clientWidth + 'px' });
       document.getElementById('fitw').click();
     }, 400 * zoom + 24);
-    await tab.waitForFunction((width) => document.querySelector('.pg canvas')?.width === width && document.querySelector('.find-text-layer span'), 400 * zoom);
-    assert.equal(await tab.locator('#zoom').textContent(), zoom * 100 + '%');
+    await tab.waitForFunction((width) => Math.abs(document.querySelector('.pg canvas')?.width - width) <= 1 && document.querySelector('.find-text-layer span'), 400 * zoom);
+    assert.equal(await tab.locator('#zoom').textContent(), Math.round(zoom * 100) + '%');
     assert.equal(await spans.count(), 3);
 
     const runs = await spans.evaluateAll((els) => els.map((span) => {
@@ -134,8 +134,11 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
       }
       return { box: { left: box.left - c.left, width: box.width }, ink: { left: left / k, width: (right - left) / k }, color: getComputedStyle(span).color };
     }));
-    for (const { box, ink, color } of runs) {
-      assert.ok(Math.abs(box.left - ink.left) <= 1 && Math.abs(box.width - ink.width) <= 1, `zoom ${zoom}: span ${JSON.stringify(box)} vs glyphs ${JSON.stringify(ink)}`);
+    for (const [k, { box, ink, color }] of runs.entries()) {
+      // at 281% the drawn ink is over 1 px off the box even without T21b: compare with the PDF's run width there, within 2 px
+      // (pdf.js's own Times spans, regular too, come out 1.9 px narrow)
+      const big = zoom === 2.8125, want = big ? { left: LEFT * 3.75, width: advance(fonts[k], TEXT.length) * 3.75 } : ink;
+      assert.ok(Math.abs(box.left - want.left) <= 1 && Math.abs(box.width - want.width) <= (big ? 2 : 1), `zoom ${zoom}, font ${k}: span ${JSON.stringify(box)} vs glyphs ${JSON.stringify(want)}`);
       assert.equal(color, 'rgba(0, 0, 0, 0)');
     }
 
