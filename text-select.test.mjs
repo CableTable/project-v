@@ -65,12 +65,8 @@ test('copy: a page with no selected text adds no blank line', () => {
 // T21: the real app in Edge (installed on Windows; CI downloads no Playwright browser). W has almost no side bearings: its ink is the run's edge.
 const TEXT = 'W Part Number: S-444-08050 W', LEFT = 20, SIZE = 14, TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript' };
 
-test('T21: text layer boxes match the drawn glyphs, a selection paints no text of its own, copy = the dragged text', { timeout: 60_000 }, async (t) => {
-  const pdf = await PDFDocument.create(), page = pdf.addPage([300, 100]);
-  const fonts = [await pdf.embedFont(StandardFonts.HelveticaBold), await pdf.embedFont(StandardFonts.TimesRoman)];
-  fonts.forEach((font, k) => page.drawText(TEXT, { x: LEFT, y: 70 - 40 * k, size: SIZE, font }));
-  const data = Buffer.from(await pdf.save()).toString('base64');
-
+/** The web app in Edge; `open` gives a new tab with the PDF (base64) dropped on it. */
+async function startApp(t) {
   const server = createServer(async (req, res) => {
     try {
       const body = await readFile(new URL('./web' + new URL(req.url, 'http://x').pathname, import.meta.url));
@@ -81,13 +77,38 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
   t.after(() => server.close());
   const browser = await chromium.launch({ channel: 'msedge' });
   t.after(() => browser.close());
-  const tab = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  await tab.goto(`http://127.0.0.1:${server.address().port}/index.html`);
-  await tab.evaluate((b64) => {
-    const dt = new DataTransfer();
-    dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 't21.pdf'));
-    document.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
-  }, data);
+  const open = async (data) => {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await tab.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await tab.evaluate((b64) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 't21.pdf'));
+      document.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }, data);
+    return tab;
+  };
+  return { browser, open };
+}
+
+// most real PDFs embed their fonts: pdf.js then sends no bold / black flag, only the font's name
+test('T21b: an embedded bold font gets a bold span, a regular one does not', { timeout: 60_000 }, async (t) => {
+  const { browser, open } = await startApp(t);
+  const printer = await browser.newPage();
+  await printer.setContent('<p style="font:bold 20px Arial">Heading</p><p style="font:20px Arial">Plain</p>');
+  const tab = await open((await printer.pdf()).toString('base64'));
+  await tab.waitForSelector('.find-text-layer span');
+  const spans = await tab.locator('.find-text-layer span').evaluateAll((els) => els.map((s) => [s.textContent, s.style.fontWeight]));
+  assert.deepEqual(spans, [['Heading', 'bold'], ['Plain', '']]);
+});
+
+test('T21: text layer boxes match the drawn glyphs, a selection paints no text of its own, copy = the dragged text', { timeout: 60_000 }, async (t) => {
+  const pdf = await PDFDocument.create(), page = pdf.addPage([300, 100]);
+  const fonts = [await pdf.embedFont(StandardFonts.HelveticaBold), await pdf.embedFont(StandardFonts.TimesRoman), await pdf.embedFont(StandardFonts.TimesRomanBold)];
+  fonts.forEach((font, k) => page.drawText(TEXT, { x: LEFT, y: [70, 30, 50][k], size: SIZE, font }));
+  const advance = (font, chars) => [...TEXT.slice(0, chars)].reduce((w, ch) => w + font.widthOfTextAtSize(ch, SIZE), 0); // per glyph: drawText kerns nothing
+  const data = Buffer.from(await pdf.save()).toString('base64');
+
+  const tab = await (await startApp(t)).open(data);
 
   const spans = tab.locator('.find-text-layer span');
   for (const zoom of [1, 2]) {
@@ -98,7 +119,7 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
     }, 400 * zoom + 24);
     await tab.waitForFunction((width) => document.querySelector('.pg canvas')?.width === width && document.querySelector('.find-text-layer span'), 400 * zoom);
     assert.equal(await tab.locator('#zoom').textContent(), zoom * 100 + '%');
-    assert.equal(await spans.count(), 2);
+    assert.equal(await spans.count(), 3);
 
     const runs = await spans.evaluateAll((els) => els.map((span) => {
       const canvas = span.closest('.pg').querySelector('canvas'), c = canvas.getBoundingClientRect(), box = span.getBoundingClientRect();
@@ -118,11 +139,24 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
       assert.equal(color, 'rgba(0, 0, 0, 0)');
     }
 
+    // T21b: every inner glyph edge of the bold runs sits where the canvas draws that glyph
+    for (const k of [0, 2]) {
+      const off = (await spans.nth(k).evaluate((span) => {
+        const left = span.closest('.pg').querySelector('canvas').getBoundingClientRect().left, range = document.createRange();
+        return Array.from({ length: span.textContent.length - 1 }, (_, i) => {
+          range.setStart(span.firstChild, i + 1);
+          range.collapse(true);
+          return range.getBoundingClientRect().left - left;
+        });
+      })).map((x, i) => x - (LEFT + advance(fonts[k], i + 1)) * 400 * zoom / 300);
+      const worst = off.reduce((w, d, i) => (Math.abs(d) > Math.abs(off[w]) ? i : w), 0);
+      assert.ok(Math.abs(off[worst]) <= 2, `zoom ${zoom}, font ${k}: worst inner glyph edge ${off[worst].toFixed(2)} px at char ${worst + 1}`);
+    }
+
     for (const [k, font] of fonts.entries()) {
       // drag across "Number", at where the PDF puts those glyphs on the canvas
       const c = await tab.locator('.pg canvas').boundingBox(), span = await spans.nth(k).boundingBox();
-      const advance = (chars) => [...TEXT.slice(0, chars)].reduce((w, ch) => w + font.widthOfTextAtSize(ch, SIZE), 0); // per glyph: drawText kerns nothing
-      const x = (chars) => c.x + (LEFT + advance(chars)) * c.width / 300, y = span.y + span.height / 2;
+      const x = (chars) => c.x + (LEFT + advance(font, chars)) * c.width / 300, y = span.y + span.height / 2;
       const from = TEXT.indexOf('Number');
       await tab.mouse.move(x(from) + 1, y);
       await tab.mouse.down();
@@ -154,4 +188,15 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
       assert.ok(red < 230, 'the highlight shows');
     }
   }
+
+  // T21b: Find draws on the rescaled bold span (the first hit is the bold Helvetica run, still at 200%)
+  await tab.click('#find');
+  await tab.fill('#find-query', 'Number');
+  await tab.waitForFunction(() => CSS.highlights.get('pdf-find-current')?.size);
+  const hit = await tab.evaluate(() => {
+    const r = [...CSS.highlights.get('pdf-find-current')][0].getBoundingClientRect(), c = document.querySelector('.pg canvas').getBoundingClientRect();
+    return [r.left - c.left, r.right - c.left];
+  });
+  const word = [0, 6].map((n) => (LEFT + advance(fonts[0], TEXT.indexOf('Number') + n)) * 8 / 3); // canvas px per point at 200%
+  assert.ok(hit.every((x, i) => Math.abs(x - word[i]) <= 2), `find hit ${hit} vs the drawn word ${word}`);
 });

@@ -238,6 +238,7 @@ async function paintFindLayer(t, rec, i) {
     t.slots[i].append(container);
     rec.nodes = textNodes(content.items, rec.layer.textDivs);
     rec.items = content.items.filter((item) => typeof item.str === 'string'); // one text div each, in order (as textNodes)
+    weighBold(rec.page, rec.items, rec.layer.textDivs);
     rec.divs = rec.layer.textDivs;
     rec.layer = null;
     refreshFind();
@@ -248,6 +249,20 @@ async function paintFindLayer(t, rec, i) {
     console.warn('Render PDF text', i + 1, error);
     refreshFind();
   }
+}
+
+/** T21b: pdf.js sizes every text span with the regular weight; a bold font's span turns bold, its width scale recomputed to keep the run's width. */
+function weighBold(page, items, divs) {
+  const ctx = document.createElement('canvas').getContext('2d');
+  items.forEach((item, k) => {
+    const font = page.commonObjs.has(item.fontName) && page.commonObjs.get(item.fontName); // loaded by the canvas render
+    // pdf.js sets the flags only for a font that is not embedded; an embedded one has just its name (AAAAAA+Arial-BoldMT)
+    if (!font || !(font.bold || font.black || /bold|black|heavy/i.test(font.name))) return;
+    const { style } = divs[k];
+    const width = (weight) => { ctx.font = `${weight} 100px ${style.fontFamily}`; return ctx.measureText(item.str).width; };
+    style.transform = style.transform.replace(/scaleX\(([^)]+)\)/, (_, x) => `scaleX(${x * width('normal') / width('bold')})`);
+    style.fontWeight = 'bold';
+  });
 }
 
 let findHighlights, currentHighlight;
