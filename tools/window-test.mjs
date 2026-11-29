@@ -321,7 +321,7 @@ try {
       });
       assert.equal(wide.barH, 40, `bar is ${wide.barH}px tall, not 40`);
       assert(wide.centre <= 40, `island centre is ${wide.centre}px off the bar centre`);
-      assert(wide.icons.length === 11, `only ${wide.icons.length} icon buttons`);
+      assert(wide.icons.length === 13, `only ${wide.icons.length} icon buttons`);
       for (const i of wide.icons) {
         assert(i.w === 32 && i.h === 32, `${i.id} is ${i.w}x${i.h}, not 32x32`);
         assert(i.svg && i.title.trim(), `${i.id}: svg ${i.svg}, title '${i.title}'`);

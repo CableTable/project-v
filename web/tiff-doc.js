@@ -88,7 +88,7 @@ export function openTiff(name, bytes, cacheBytes = CACHE_BYTES) {
   async function getPage(n) {
     const { w, h } = sizes[n - 1], ifd = pages[n - 1];
     return {
-      getViewport: ({ scale }) => ({ width: w * scale, height: h * scale, scale }),
+      getViewport: ({ scale, rotation = 0 }) => ({ width: (rotation % 180 ? h : w) * scale, height: (rotation % 180 ? w : h) * scale, scale, rotation }),
       getTextContent: async () => ({ items: [] }), // Find gives "no matches"; no text layer is drawn (viewer.js)
       render({ canvasContext: ctx, viewport }) {
         let stop = false;
@@ -111,7 +111,13 @@ export function openTiff(name, bytes, cacheBytes = CACHE_BYTES) {
           }
           try {
             if (stop) throw cancelled();
-            ctx.drawImage(bitmap, 0, 0, viewport.width, viewport.height);
+            const { width, height, rotation } = viewport, [dw, dh] = rotation % 180 ? [height, width] : [width, height];
+            if (rotation) { // T22: turned about the canvas centre (a fresh canvas per paint: no restore)
+              ctx.translate(width / 2, height / 2);
+              ctx.rotate((rotation * Math.PI) / 180);
+              ctx.translate(-dw / 2, -dh / 2);
+            }
+            ctx.drawImage(bitmap, 0, 0, dw, dh);
           } finally { bitmap.close(); }
         })();
         return { promise, cancel() { stop = true; } };

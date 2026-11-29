@@ -1,6 +1,6 @@
 // viewer.js — the page view: continuous scroll that renders only the pages in view + 1 (Q4), zoom, Fit, page box, thumbnails.
 // A document is one handle (model, pdf.js document, zoom, scroll, what is rendered); a tab (tabs.js) holds one. `cur` is the one on screen.
-import { makeDoc, layout, visibleRange, currentPage, scrollTopFor, anchorAt, yOfAnchor, fitWidthZoom, fitPageZoom, zoomBy, zoomPaint, canvasScale, PX_PER_PT, GAP, PAD } from './doc.js';
+import { makeDoc, layout, visibleRange, currentPage, scrollTopFor, anchorAt, yOfAnchor, fitWidthZoom, fitPageZoom, zoomBy, zoomPaint, canvasScale, turnSizes, PX_PER_PT, GAP, PAD } from './doc.js';
 import { rangesForHits, textNodes } from './find-layer.js';
 import { buildPageLists, THUMB_W } from './page-lists.js';
 import { keepList } from './keep.js';
@@ -34,7 +34,7 @@ export async function openPdf(name, bytes) {
     sizes = Array.from({ length: pdf.numPages }, () => first);
     doc = makeDoc(name, sizes);
   } catch (e) { pdf.destroy(); throw new Error(`${name}: damaged PDF (${e?.message || e})`); }
-  const t = { pdf, doc, zoom: 1, fit: null, lay: layout(doc, 1), live: new Map(), liveThumbs: new Map(), slots: [], thumbEls: [], sel: -1, closed: false, io: null, scrollTop: 0, scrollLeft: 0, changedAt: -Infinity, repaintTimer: null,
+  const t = { pdf, doc, rot: 0, zoom: 1, fit: null, lay: layout(doc, 1), live: new Map(), liveThumbs: new Map(), slots: [], thumbEls: [], sel: -1, closed: false, io: null, scrollTop: 0, scrollLeft: 0, changedAt: -Infinity, repaintTimer: null,
     TextLayer, find: { open: false, query: '', result: null, reveal: null } };
   build(t);
   sizeSlots(t);
@@ -134,10 +134,10 @@ async function readSizes(t, sizes, pageSize) {
     const changed = idx.filter((i, k) => got[k] && (got[k].w !== sizes[i].w || got[k].h !== sizes[i].h));
     if (!changed.length) continue;
     changed.forEach((i) => { sizes[i] = got[idx.indexOf(i)]; });
-    try { t.doc = makeDoc(t.doc.name, sizes); } catch (e) { console.warn('page sizes', e); return; } // a bad size: keep what is laid out
+    try { t.doc = makeDoc(t.doc.name, turnSizes(sizes, t.rot)); } catch (e) { console.warn('page sizes', e); return; } // a bad size: keep what is laid out
     for (const i of changed) {
       const box = t.thumbEls[i].firstChild;
-      box.style.height = (THUMB_W * sizes[i].h) / sizes[i].w + 'px';
+      sizeThumb(box, t.doc.pages[i]);
       const rec = t.live.get(i);
       if (rec) {
         cancelPaint(rec);
@@ -178,6 +178,11 @@ function build(t) {
   Object.assign(t, buildPageLists(t.doc, goto, (box) => t.io.observe(box)));
 }
 
+function sizeThumb(box, { w, h }) { box.style.height = (THUMB_W * h) / w + 'px'; }
+
+/** T22: a pdf.js `rotation` replaces the page's own, so the view turn is added to it. */
+const viewportOf = (t, page, scale) => page.getViewport({ scale, rotation: ((page.rotate ?? 0) + t.rot) % 360 });
+
 function paintThumbnail(t, i, slot) {
   const { w, h } = t.doc.pages[i];
   paint(t, t.liveThumbs, i, slot, canvasScale(w, h, (THUMB_W / w) * dpr()));
@@ -193,7 +198,7 @@ async function paint(t, live, i, slot, scale) {
   try {
     const page = await t.pdf.getPage(i + 1);
     if (!active()) return;
-    const vp = page.getViewport({ scale }), canvas = document.createElement('canvas');
+    const vp = viewportOf(t, page, scale), canvas = document.createElement('canvas');
     canvas.width = Math.ceil(vp.width);
     canvas.height = Math.ceil(vp.height);
     render.task = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
@@ -229,7 +234,7 @@ async function paintFindLayer(t, rec, i) {
   try {
     const content = await rec.page.getTextContent();
     if (t.live.get(i) !== rec) return;
-    const viewport = rec.page.getViewport({ scale: t.zoom * PX_PER_PT });
+    const viewport = viewportOf(t, rec.page, t.zoom * PX_PER_PT);
     const container = document.createElement('div');
     container.className = 'find-text-layer';
     rec.layer = new t.TextLayer({ container, viewport, textContentSource: content });
@@ -391,10 +396,31 @@ function fit(mode) {
   cur.fit = mode;
   applyFit();
 }
-function applyFit() {
-  const t = cur, i = currentPage(t.lay, view.scrollTop, view.clientHeight), p = t.doc.pages[i];
+function applyFit(i = currentPage(cur.lay, view.scrollTop, view.clientHeight)) {
+  const t = cur, p = t.doc.pages[i];
   setZoom(t.fit === 'width' ? fitWidthZoom(p, view.clientWidth) : fitPageZoom(p, view.clientWidth, view.clientHeight));
   if (t.fit === 'page') view.scrollTop = scrollTopFor(t.lay, i);
+}
+
+/** T22: turns the whole document 90 (clockwise) or 270 degrees: view only, kept in the handle. The current page stays at the top. */
+function turn(by) {
+  const t = cur;
+  if (!t) return;
+  const i = currentPage(t.lay, view.scrollTop, view.clientHeight);
+  t.rot = (t.rot + by) % 360;
+  t.doc = makeDoc(t.doc.name, turnSizes(t.doc.pages, by));
+  for (const k of [...t.live.keys()]) drop(t.live, k, t.slots[k]);
+  t.doc.pages.forEach((p, k) => {
+    const box = t.thumbEls[k].firstChild;
+    sizeThumb(box, p);
+    if (t.liveThumbs.has(k)) paintThumbnail(t, k, box);
+  });
+  t.lay = layout(t.doc, t.zoom);
+  sizeSlots(t);
+  if (t.fit) applyFit(i);
+  goto(i);
+  update();
+  if (side) t.thumbEls[t.sel].scrollIntoView({ block: 'nearest' }); // the thumbnails changed height
 }
 
 function goto(i) {
@@ -403,7 +429,7 @@ function goto(i) {
 
 /** The toolbar of a document (on) or of the empty state (off). */
 function setControls(on) {
-  for (const id of ['side', 'zout', 'zin', 'fitw', 'fitp', 'page']) $(id).disabled = !on;
+  for (const id of ['side', 'zout', 'zin', 'fitw', 'fitp', 'rotl', 'rotr', 'page']) $(id).disabled = !on;
   for (const id of ['pagebox', 'zoom']) $(id).classList.toggle('off', !on);
   $('count').textContent = on ? cur.doc.pages.length : '–';
   if (!on) { $('zoom').textContent = '–'; pageBox.value = ''; }
@@ -415,6 +441,8 @@ $('zout').onclick = () => zoomStep(1 / KEY_ZOOM);
 $('zin').onclick = () => zoomStep(KEY_ZOOM);
 $('fitw').onclick = () => fit('width');
 $('fitp').onclick = () => fit('page');
+$('rotl').onclick = () => turn(270);
+$('rotr').onclick = () => turn(90);
 $('side').onclick = toggleSide;
 function toggleSide() {
   if (!cur) return;
@@ -435,6 +463,8 @@ pageBox.onblur = () => cur && update();
 document.addEventListener('keydown', (e) => {
   if (e.key === 'F4') { e.preventDefault(); toggleSide(); }
   else if (e.ctrlKey && !e.altKey && ['=', '+', '-', '_'].includes(e.key)) { e.preventDefault(); zoomStep(e.key === '-' || e.key === '_' ? 1 / KEY_ZOOM : KEY_ZOOM); }
+  // after zoom: a German "+" key is BracketRight too, and stays zoom
+  else if (e.ctrlKey && !e.altKey && (e.code === 'BracketRight' || e.code === 'BracketLeft')) { e.preventDefault(); turn(e.code === 'BracketRight' ? 90 : 270); }
 });
 document.addEventListener('wheel', (e) => {
   if (!e.ctrlKey) return;
@@ -464,7 +494,12 @@ view.addEventListener('mousedown', (e) => {
   const r = view.getBoundingClientRect();
   if (e.clientX - r.left >= view.clientWidth || e.clientY - r.top >= view.clientHeight) return; // a scrollbar: native
   const spans = e.target.closest('.pg')?.querySelectorAll('.find-text-layer span:not(.markedContent)') ?? [];
-  if (pressAction(e.clientX, e.clientY, Array.from(spans, (s) => s.getBoundingClientRect())) === 'select') { selecting = true; return; }
+  // T22: on a page turned 90 / 270 the lines run down the screen: x and y swap, so a "word gap" is still along a line
+  const turned = cur.rot % 180, rects = Array.from(spans, (s) => {
+    const b = s.getBoundingClientRect();
+    return turned ? { left: b.top, right: b.bottom, top: b.left, bottom: b.right } : b;
+  });
+  if (pressAction(turned ? e.clientY : e.clientX, turned ? e.clientX : e.clientY, rects) === 'select') { selecting = true; return; }
   e.preventDefault(); // no selection starts, and none is dragged
   getSelection().removeAllRanges(); // a click on empty space clears the selection
   view.focus({ preventScroll: true });

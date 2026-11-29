@@ -203,3 +203,144 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
   const word = [0, 6].map((n) => (LEFT + advance(fonts[0], TEXT.indexOf('Number') + n)) * 8 / 3); // canvas px per point at 200%
   assert.ok(hit.every((x, i) => Math.abs(x - word[i]) <= 2), `find hit ${hit} vs the drawn word ${word}`);
 });
+
+// T22: rotate view. Every page is 300 x 100 pt with a black square in its top-left corner; the last one is 300 x 200.
+test('T22: Ctrl+] / Ctrl+[ and the two buttons turn every page and thumbnail, the page stays on top, a fit re-fits', { timeout: 120_000 }, async (t) => {
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 120; i++) pdf.addPage([300, i === 119 ? 200 : 100]).drawRectangle({ x: 0, y: i === 119 ? 170 : 70, width: 30, height: 30 });
+  const data = Buffer.from(await pdf.save()).toString('base64');
+  const { open } = await startApp(t);
+  const tab = await open(data);
+
+  const size = () => tab.locator('.pg').first().evaluate((el) => [el.offsetWidth, el.offsetHeight]);
+  const corner = () => tab.locator('.pg canvas').first().evaluate((c) => { // which corner of the first page is black
+    const at = (x, y) => c.getContext('2d').getImageData(x ? c.width - 6 : 5, y ? c.height - 6 : 5, 1, 1).data[0] < 128;
+    return [['top-left', at(0, 0)], ['top-right', at(1, 0)], ['bottom-right', at(1, 1)], ['bottom-left', at(0, 1)]].filter(([, black]) => black).map(([name]) => name).join();
+  });
+  const is = async (w, h, black, what) => {
+    let got;
+    for (let n = 0; n < 50; n++) { // the turned canvas is painted a moment later
+      got = [await size(), await tab.locator('.pg canvas').count() ? await corner() : ''];
+      if (String(got) === String([[w, h], black])) return;
+      await tab.waitForTimeout(100);
+    }
+    assert.deepEqual(got, [[w, h], black], what);
+  };
+
+  await tab.waitForSelector('.pg canvas');
+  await is(400, 133, 'top-left', 'as opened');
+  await tab.keyboard.press('Control+BracketRight');
+  await is(133, 400, 'top-right', 'Ctrl+] turns clockwise');
+  assert.deepEqual(await tab.locator('.tp').first().evaluate((el) => [el.offsetWidth, el.offsetHeight]), [96, 288], 'thumbnail box');
+  await tab.waitForFunction(() => { const c = document.querySelector('.tp canvas'); return c && c.height > c.width; }, null, { timeout: 5000 });
+  await tab.waitForFunction(() => [...document.querySelectorAll('.tp')].at(-1).offsetHeight === 144, null, { timeout: 5000 }); // the 300 x 200 page, its size read after open, is turned too
+  await tab.keyboard.press('Control+BracketLeft');
+  await is(400, 133, 'top-left', 'Ctrl+[ turns back');
+  await tab.keyboard.press('Control+BracketLeft');
+  await is(133, 400, 'bottom-left', 'Ctrl+[ turns counter-clockwise');
+  await tab.click('#rotr');
+  await is(400, 133, 'top-left', 'the right button');
+  await tab.click('#rotl');
+  await is(133, 400, 'bottom-left', 'the left button');
+  await tab.click('#rotr');
+  for (let i = 0; i < 2; i++) await tab.keyboard.press('Control+BracketRight');
+  await is(400, 133, 'bottom-right', '180');
+  for (let i = 0; i < 2; i++) await tab.keyboard.press('Control+BracketRight');
+  await is(400, 133, 'top-left', '4 presses = 0');
+
+  // a German "+" key is BracketRight: it stays zoom in
+  await tab.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: '+', code: 'BracketRight', ctrlKey: true, cancelable: true })));
+  assert.deepEqual([await tab.textContent('#zoom'), (await size())[0] > (await size())[1]], ['125%', true]);
+  await tab.keyboard.press('Control+-');
+
+  // the current page stays at the top, a fixed zoom stays
+  await tab.fill('#page', '3');
+  await tab.press('#page', 'Enter');
+  const onTop = (i = 2) => tab.evaluate((i) => Math.round(document.querySelector(`.pg[data-i="${i}"]`).getBoundingClientRect().top - document.getElementById('view').getBoundingClientRect().top), i);
+  for (const turn of ['Control+BracketRight', 'Control+BracketLeft']) {
+    await tab.keyboard.press(turn);
+    assert.deepEqual([await onTop(), await tab.inputValue('#page'), await tab.textContent('#zoom')], [12, '3', '100%'], turn);
+  }
+  await tab.setViewportSize({ width: 700, height: 720 }); // narrow: a fit of the turned (100 pt wide) page stays under the 500% cap
+  for (const [button, side] of [['#fitw', 'Width'], ['#fitp', 'Height']]) {
+    await tab.click(button);
+    await tab.fill('#page', '3'); // the fit itself zooms about the view centre
+    await tab.press('#page', 'Enter');
+    const before = await tab.textContent('#zoom'), page = await tab.inputValue('#page'); // the page box: with several pages in view it need not be the one typed
+    await tab.keyboard.press('Control+BracketRight');
+    const gap = await tab.evaluate((side) => document.getElementById('view')['client' + side] - document.querySelector('.pg[data-i="2"]')['offset' + side], side);
+    const after = await tab.textContent('#zoom');
+    assert.ok(Math.abs(gap - 24) <= 1 && after !== before, `${button} after a turn: ${gap} px left over, zoom ${before} -> ${after}`);
+    assert.deepEqual([await tab.inputValue('#page'), await onTop(page - 1)], [page, 12], `${button}: page`);    await tab.keyboard.press('Control+BracketLeft');
+  }
+
+  // not kept on reopen; no document, no turning
+  await tab.keyboard.press('Control+BracketRight');
+  await tab.keyboard.press('Control+w');
+  assert.deepEqual([await tab.isDisabled('#rotl'), await tab.isDisabled('#rotr')], [true, true]);
+  const again = await open(data);
+  await again.waitForSelector('.pg canvas');
+  assert.deepEqual(await again.locator('.pg').first().evaluate((el) => [el.offsetWidth, el.offsetHeight]), [400, 133]);
+});
+
+test('T22: on a page turned 90 degrees the text layer sits on the glyphs; select, copy, Find and pan work', { timeout: 60_000 }, async (t) => {
+  const pdf = await PDFDocument.create(), page = pdf.addPage([300, 100]);
+  const fonts = [await pdf.embedFont(StandardFonts.HelveticaBold), await pdf.embedFont(StandardFonts.Helvetica)];
+  const BASE = [70, 30]; // baselines; turned clockwise a baseline y is the distance from the left edge and the text runs down
+  fonts.forEach((font, k) => page.drawText(TEXT, { x: LEFT, y: BASE[k], size: SIZE, font }));
+  const along = (font, chars) => (LEFT + [...TEXT.slice(0, chars)].reduce((w, ch) => w + font.widthOfTextAtSize(ch, SIZE), 0)) * 4 / 3; // css px at 100%
+  const tab = await (await startApp(t)).open(Buffer.from(await pdf.save()).toString('base64'));
+  await tab.waitForSelector('.find-text-layer span');
+  await tab.keyboard.press('Control+BracketRight');
+  await tab.waitForFunction(() => { const c = document.querySelector('.pg canvas'); return c && c.height > c.width && document.querySelectorAll('.find-text-layer span').length === 2; }, null, { timeout: 5000 });
+
+  const spans = tab.locator('.find-text-layer span');
+  const runs = await spans.evaluateAll((els) => els.map((span) => {
+    const canvas = span.closest('.pg').querySelector('canvas'), c = canvas.getBoundingClientRect(), box = span.getBoundingClientRect();
+    const k = canvas.width / c.width, x = Math.floor((box.left - c.left) * k), w = Math.ceil(box.width * k);
+    const px = canvas.getContext('2d').getImageData(x, 0, w, canvas.height).data;
+    let top = Infinity, bottom = -1;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i] > 160) continue;
+      const y = Math.floor(i / 4 / w);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + 1);
+    }
+    const ky = canvas.height / c.height; // not k: the canvas size is rounded up per side
+    return { box: [box.top - c.top, box.height], ink: [top / ky, (bottom - top) / ky] };
+  }));
+  for (const [k, { box, ink }] of runs.entries()) assert.ok(box.every((v, i) => Math.abs(v - ink[i]) <= 1), `font ${k}: span ${box} vs glyphs ${ink}`);
+
+  const from = TEXT.indexOf('Number');
+  for (const [k, font] of fonts.entries()) {
+    const c = await tab.locator('.pg canvas').boundingBox(), span = await spans.nth(k).boundingBox(), x = span.x + span.width / 2;
+    await tab.mouse.move(x, c.y + along(font, from) + 1);
+    await tab.mouse.down();
+    await tab.mouse.move(x, c.y + along(font, from + 6) - 1, { steps: 5 });
+    await tab.mouse.up();
+    const copied = await tab.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      document.dispatchEvent(new ClipboardEvent('copy', { clipboardData, cancelable: true }));
+      return clipboardData.getData('text/plain');
+    });
+    assert.equal(copied, 'Number', `font ${k}`);
+  }
+
+  // between the two (now vertical) lines is a column gap: the press pans
+  const c = await tab.locator('.pg canvas').boundingBox();
+  await tab.mouse.move(c.x + 55 * 4 / 3, c.y + along(fonts[0], from));
+  await tab.mouse.down();
+  const panning = await tab.locator('#view').evaluate((el) => el.classList.contains('panning'));
+  await tab.mouse.up();
+  assert.equal(panning, true, 'a press between two turned lines pans');
+
+  await tab.click('#find');
+  await tab.fill('#find-query', 'Number');
+  await tab.waitForFunction(() => CSS.highlights.get('pdf-find-current')?.size);
+  const hit = await tab.evaluate(() => {
+    const r = [...CSS.highlights.get('pdf-find-current')][0].getBoundingClientRect(), c = document.querySelector('.pg canvas').getBoundingClientRect();
+    return [r.top - c.top, r.bottom - c.top];
+  });
+  const word = [from, from + 6].map((n) => along(fonts[0], n));
+  assert.ok(hit.every((y, i) => Math.abs(y - word[i]) <= 2), `find hit ${hit} vs the drawn word ${word}`);
+});

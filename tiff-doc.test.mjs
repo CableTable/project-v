@@ -61,6 +61,26 @@ test('TIFF doc: render draws the decoded RGBA scaled to the viewport; a drawn pa
   assert.equal(decodes, 4, 'destroy drops the cache');
 });
 
+test('T22: a turned TIFF page swaps its viewport and draws the picture turned clockwise', async () => {
+  const page = await openTiff('scan.tif', scan()).getPage(1); // 144 x 72 pt
+  for (const [rotation, size, topLeft, topRight] of [
+    [0, [144, 72], [0, 0], [144, 0]], [90, [72, 144], [72, 0], [72, 144]], [180, [144, 72], [144, 72], [0, 72]], [270, [72, 144], [0, 144], [0, 0]],
+  ]) {
+    const viewport = page.getViewport({ scale: 1, rotation });
+    assert.deepEqual([viewport.width, viewport.height], size, `${rotation}`);
+    // where the bitmap's top corners land on the canvas
+    let m = [1, 0, 0, 1, 0, 0], corners;
+    const apply = (x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]].map((v) => Math.round(v) || 0);
+    const times = (a, b, c, d, e, f) => { m = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * d, m[1] * c + m[3] * d, m[0] * e + m[2] * f + m[4], m[1] * e + m[3] * f + m[5]]; };
+    const ctx = {
+      translate: (x, y) => times(1, 0, 0, 1, x, y), rotate: (r) => times(Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0),
+      drawImage: (bmp, x, y, w) => { corners = [apply(x, y), apply(x + w, y)]; },
+    };
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    assert.deepEqual(corners, [topLeft, topRight], `${rotation}`);
+  }
+});
+
 test('TIFF doc: Deflate (8) and Adobe Deflate (32946) pages give the same pixels as uncompressed', async () => {
   const pixelsOf = async (bytes, n) => {
     const page = await openTiff('z.tif', bytes).getPage(n), ctx = fakeContext();

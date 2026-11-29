@@ -9,6 +9,9 @@ export function makeDoc(name, sizes) {
   return { name, pages: sizes.map(({ w, h }) => ({ w, h })) };
 }
 
+/** T22: page sizes seen through a view turn of `deg` degrees: 90 / 270 swap w and h. */
+export const turnSizes = (sizes, deg) => (deg % 180 ? sizes.map(({ w, h }) => ({ w: h, h: w })) : sizes);
+
 export const clampZoom = (z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 export const zoomBy = (z, factor) => clampZoom(z * factor);
 
