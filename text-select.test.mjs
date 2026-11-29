@@ -393,3 +393,47 @@ test('T22b: a page with its own /Rotate 90: select-or-pan follows the page turn 
   assert.equal(await press(x, hello.y + 2, [x, world.y + world.height - 1]), false);
   assert.match(await tab.evaluate(() => String(getSelection())), /Wor/, 'a drag along the line selects text');
 });
+
+test('T22c: a drag from a bare word gap selects from the nearest character, at every view turn, with and without /Rotate', { timeout: 120_000 }, async (t) => {
+  const { open } = await startApp(t);
+  const got = [], want = [];
+  for (const own of [0, 90]) {
+    const pdf = await PDFDocument.create(), page = pdf.addPage([300, 100]);
+    page.setRotation(degrees(own));
+    const sans = await pdf.embedFont(StandardFonts.Helvetica), serif = await pdf.embedFont(StandardFonts.TimesRoman);
+    page.drawText('Hello', { x: LEFT, y: 60, size: SIZE, font: sans });
+    page.drawText('World', { x: LEFT + sans.widthOfTextAtSize('Hello', SIZE) + 8, y: 60, size: SIZE, font: serif });
+    page.drawText('Second line', { x: LEFT, y: 40, size: SIZE, font: sans });
+    const tab = await open(Buffer.from(await pdf.save()).toString('base64'));
+    for (const view of [0, 90, 180, 270]) {
+      if (view) await tab.keyboard.press('Control+BracketRight');
+      const total = (own + view) % 360, down = total % 180 === 90, back = total >= 180;
+      await tab.waitForFunction((down) => {
+        const c = document.querySelector('.pg canvas'), s = document.querySelector('.find-text-layer span')?.getBoundingClientRect();
+        return c && s && (c.height > c.width) === down && (s.height > s.width) === down && document.querySelector('.find-text-layer').textContent.includes('Second');
+      }, down, { timeout: 5000 });
+      const box = await tab.locator('.find-text-layer span', { hasText: 'World' }).boundingBox();
+      const [from, size] = down ? [box.y, box.height] : [box.x, box.width];
+      const at = (d) => { const a = back ? from + size - d : from + d; return down ? [box.x + box.width / 2, a] : [a, box.y + box.height / 2]; }; // d px along the line from the start of "World"
+      const hit = (point) => tab.evaluate(([x, y]) => { const el = document.elementFromPoint(x, y); return el.matches('span') ? el.textContent : null; }, point);
+      assert.equal(await hit(at(-2)), null, 'the press is in bare gap');
+      const drag = async (to, press = at(-2)) => {
+        await tab.mouse.move(...press);
+        await tab.mouse.down();
+        await tab.mouse.move(...to, { steps: 5 });
+        await tab.mouse.up();
+        return tab.evaluate(() => String(getSelection()));
+      };
+      const forth = await drag(at(size - 1));
+      const hello = await tab.locator('.find-text-layer span', { hasText: 'Hello' }).boundingBox();
+      const start = down ? [box.x + box.width / 2, back ? hello.y + hello.height - 1 : hello.y + 1] : [back ? hello.x + hello.width - 1 : hello.x + 1, box.y + box.height / 2];
+      const back2 = (await drag(start)).trim();
+      const gap = await tab.locator('.find-text-layer span').nth(1).boundingBox(), onSpace = [gap.x + gap.width / 2, gap.y + gap.height / 2];
+      assert.equal(await hit(onSpace), ' ', 'the press is on pdf.js\'s space span');
+      got.push([own, view, forth, back2, (await drag(at(size - 1), onSpace)).trim()]);
+      want.push([own, view, 'World', 'Hello', 'World']);
+    }
+    await tab.close();
+  }
+  assert.deepEqual(got, want);
+});

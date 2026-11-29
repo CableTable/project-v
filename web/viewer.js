@@ -488,7 +488,7 @@ view.addEventListener('scroll', () => {
   requestAnimationFrame(() => { queued = false; update(); });
 });
 
-// T17: a left press on text (or a word gap (no wider than the line height)) selects natively; anywhere else in the view it drags the view (pan).
+// T17: a left press on text (or a word gap (no wider than the line height)) selects (T22c: from a gap by hand); anywhere else in the view it drags the view (pan).
 view.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !cur) return;
   const r = view.getBoundingClientRect();
@@ -499,7 +499,14 @@ view.addEventListener('mousedown', (e) => {
     const b = s.getBoundingClientRect();
     return turned ? { left: b.top, right: b.bottom, top: b.left, bottom: b.right } : b;
   });
-  if (pressAction(turned ? e.clientY : e.clientX, turned ? e.clientX : e.clientY, rects) === 'select') { selecting = true; return; }
+  const along = turned ? e.clientY : e.clientX, across = turned ? e.clientX : e.clientY;
+  if (pressAction(along, across, rects) === 'select') {
+    selecting = true;
+    // a double or Shift click, and a press on a span with a word, stay native (pdf.js's space span is part of the gap)
+    const onWord = e.target.matches('span:not(.markedContent)') && e.target.textContent.trim();
+    if (e.detail === 1 && !e.shiftKey && !onWord) dragFromGap(e, turned);
+    return;
+  }
   e.preventDefault(); // no selection starts, and none is dragged
   getSelection().removeAllRanges(); // a click on empty space clears the selection
   view.focus({ preventScroll: true });
@@ -510,6 +517,36 @@ view.addEventListener('mousedown', (e) => {
   addEventListener('mousemove', move);
   addEventListener('mouseup', end);
 });
+/** T22c: Chromium highlights nothing dragged from bare gap, so this drag extends the selection itself.
+ *  shortcut: no auto-scroll at the view's edge (the wheel works), add it if someone misses it. */
+function dragFromGap(e, turned) {
+  let x = e.clientX, y = e.clientY;
+  const from = caretNear(x, y, turned);
+  if (!from) return;
+  e.preventDefault();
+  view.focus({ preventScroll: true });
+  const selection = getSelection();
+  selection.collapse(from.startContainer, from.startOffset);
+  const extend = () => { const to = caretNear(x, y, turned); if (to) selection.extend(to.startContainer, to.startOffset); };
+  const move = (m) => { x = m.clientX; y = m.clientY; extend(); };
+  const end = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', end); removeEventListener('blur', end); view.removeEventListener('scroll', extend); };
+  addEventListener('mousemove', move);
+  addEventListener('mouseup', end);
+  addEventListener('blur', end);
+  view.addEventListener('scroll', extend);
+}
+/** The caret at the character nearest to (x, y): the nearest line first, then the nearest along it (turned: lines run down the screen). */
+function caretNear(x, y, turned) {
+  let best = null, least = Infinity;
+  for (const span of view.querySelectorAll('.find-text-layer span:not(.markedContent)')) {
+    const b = span.getBoundingClientRect(), dx = Math.max(b.left - x, x - b.right, 0), dy = Math.max(b.top - y, y - b.bottom, 0);
+    const far = turned ? dx * 1e6 + dy : dy * 1e6 + dx;
+    if (b.width && b.height && far < least) { least = far; best = b; }
+  }
+  if (!best) return null;
+  const caret = document.caretRangeFromPoint(Math.min(Math.max(x, best.left + 1), best.right - 1), Math.min(Math.max(y, best.top + 1), best.bottom - 1));
+  return caret?.startContainer.parentElement?.closest('.find-text-layer') ? caret : null;
+}
 function endSelecting() {
   if (!selecting) return;
   selecting = false;
