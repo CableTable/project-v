@@ -4,7 +4,7 @@ import {
 } from './merge.js';
 
 import { NO_PDF_PART, isAi, hasPdfHeader } from './ai-file.js';
-import { watchScale } from './scale-watch.js';
+import { screenScale, watchScale } from './scale-watch.js';
 
 export const filters = [{ name: 'PDF or AI', extensions: ['pdf', 'ai'] }]; // not OPEN_EXTS: a TIFF cannot be merged (T13)
 export const saveFilters = [{ name: 'PDF', extensions: ['pdf'] }]; // the merged file is always a .pdf
@@ -43,7 +43,7 @@ function clearThumb(thumb) {
 const cardRotation = (file) => file.sheets[0]?.rotate ?? 0;
 
 async function paintThumb(thumb) {
-  const { file, pageIndex, rotate, box, size: [maxWidth, maxHeight] = [72, 88], dpr = 1 } = thumb;
+  const { file, pageIndex, rotate, box, size: [maxWidth, maxHeight] = [72, 88], dpr = screenScale() } = thumb;
   const job = {};
   thumb.job = job;
   try {
@@ -218,7 +218,10 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     paintPage();
   }
   addEventListener('resize', () => { if (preview.open) fitDialog(); });
-  watchScale(() => { if (preview.open) fitDialog(); });
+  watchScale(() => {
+    if (preview.open) fitDialog();
+    thumbs.forEach(repaint); // cards, page tiles, order strip: one in view is painted again
+  });
 
   function paintPage() {
     previewThumb.job?.render?.cancel(); // the old picture stays until the new one is drawn

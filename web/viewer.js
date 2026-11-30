@@ -7,7 +7,7 @@ import { keepList } from './keep.js';
 import { horizontalWheel, wheelLine } from './wheel.js';
 import { pressAction, selectedText } from './text-select.js';
 import { isAi, isTiff, hasPdfHeader, NO_PDF_PART } from './ai-file.js';
-import { watchScale } from './scale-watch.js';
+import { screenScale, watchScale } from './scale-watch.js';
 
 // pdf.js is loaded on demand, so cold start does not parse its 400 KB; the TIFF decoder too (T13).
 const loadPdfjs = () => import('./vendor/pdfjs/pdf.min.mjs');
@@ -15,7 +15,6 @@ const loadTiff = () => import('./tiff-doc.js');
 const WHEEL_ZOOM = 1.1, KEY_ZOOM = 1.25, SIZE_BATCH = 50;
 const $ = (id) => document.getElementById(id);
 const view = $('view'), pages = $('pages'), thumbs = $('thumbs'), pageBox = $('page');
-const dpr = () => Math.min(window.devicePixelRatio || 1, 2); // 2x sharpness is enough; more costs memory per canvas
 
 let cur = null, side = true, queued = false, wheelLog = null, selecting = false;
 let instant = true, kept = []; // T15: with `instant` on, `kept` (most recent first, `cur` included) are the 5 handles whose drawn pages stay while in the background
@@ -142,7 +141,7 @@ async function readSizes(t, sizes, pageSize) {
       const rec = t.live.get(i);
       if (rec) {
         cancelPaint(rec);
-        rec.scale = null; // keep the drawn page until its replacement is ready
+        rec.scale = rec.failed = null; // keep the drawn page until its replacement is ready
       }
       if (t.liveThumbs.has(i)) paintThumbnail(t, i, box);
     }
@@ -186,7 +185,7 @@ const viewportOf = (t, page, scale) => page.getViewport({ scale, rotation: ((pag
 
 function thumbScale(t, i) {
   const { w, h } = t.doc.pages[i];
-  return canvasScale(w, h, (THUMB_W / w) * dpr());
+  return canvasScale(w, h, (THUMB_W / w) * screenScale());
 }
 function paintThumbnail(t, i, slot) { paint(t, t.liveThumbs, i, slot, thumbScale(t, i)); }
 
@@ -217,7 +216,8 @@ async function paint(t, live, i, slot, scale) {
   } catch (e) {
     if (active()) {
       rec.pending = null;
-      if (!rec.page) live.delete(i);
+      if (e?.name !== 'RenderingCancelledException') rec.failed = scale; // the record stays, for needsPaint()
+      else if (!rec.page) live.delete(i);
     }
     if (e?.name !== 'RenderingCancelledException' && !t.closed) console.warn('render page', i + 1, e);
   }
@@ -330,6 +330,9 @@ function sizeSlots(t) {
   t.slots.forEach((s, i) => { s.style.width = t.lay.widths[i] + 'px'; s.style.height = t.lay.heights[i] + 'px'; });
 }
 
+/** Not drawn or being drawn at `target`, and no paint at it has failed (else every update() tries again; a new screen scale forgets that). */
+const needsPaint = (rec, target) => rec?.scale !== target && rec?.pending?.scale !== target && rec?.failed !== target;
+
 /** Draws what is in view + 1 each side, frees the rest, updates the page box. */
 function update(defer = false) {
   const t = cur;
@@ -340,7 +343,7 @@ function update(defer = false) {
     clearTimeout(t.repaintTimer);
     t.repaintTimer = null;
   }
-  const { delay, scale } = zoomPaint(t.zoom, dpr(), t.changedAt, now);
+  const { delay, scale } = zoomPaint(t.zoom, screenScale(), t.changedAt, now);
   if (delay && t.repaintTimer === null) t.repaintTimer = setTimeout(() => {
     t.repaintTimer = null;
     if (cur === t) update();
@@ -357,13 +360,13 @@ function update(defer = false) {
   for (let i = first; i <= last; i++) {
     const { w, h } = t.doc.pages[i], target = canvasScale(w, h, scale), rec = t.live.get(i);
     if (rec?.pending && rec.pending.scale !== target) cancelPending(rec);
-    if (!delay && rec?.scale !== target && rec?.pending?.scale !== target) paint(t, t.live, i, t.slots[i], target);
+    if (!delay && needsPaint(rec, target)) paint(t, t.live, i, t.slots[i], target);
   }
   // a drawn thumbnail follows the screen's scale (a tab kept drawn: when it is shown again)
   for (const [i, rec] of t.liveThumbs) {
     const target = thumbScale(t, i);
     if (rec.pending && rec.pending.scale !== target) cancelPending(rec);
-    if (rec.scale !== target && rec.pending?.scale !== target) paintThumbnail(t, i, t.thumbEls[i].firstChild);
+    if (needsPaint(rec, target)) paintThumbnail(t, i, t.thumbEls[i].firstChild);
   }
   const n = currentPage(t.lay, scrollTop, clientHeight);
   if (document.activeElement !== pageBox && pageBox.value !== String(n + 1)) pageBox.value = n + 1;
@@ -593,4 +596,8 @@ function selectedPart(range, node) {
   return start < end ? [start, end] : null;
 }
 new ResizeObserver(() => { if (cur) cur.fit ? applyFit() : update(true); }).observe(view);
-watchScale(() => update()); // draws again only what has another scale now: nothing above the 2x cap
+watchScale(() => {
+  // a new screen scale: failed paints get another try, in the kept background tabs too
+  for (const t of [cur, ...kept]) for (const rec of [...t?.live.values() ?? [], ...t?.liveThumbs.values() ?? []]) rec.failed = null;
+  update(); // draws again only what has another scale now: nothing above the 2x cap
+});

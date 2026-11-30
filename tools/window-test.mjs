@@ -399,6 +399,69 @@ try {
     }
   });
 
+  await step('viewer: a failed redraw is tried once per screen scale, not on every scroll (lowV5)', async () => {
+    const cdp = await page.context().newCDPSession(page);
+    const sharp = (what, scale) => until(what, async () => {
+      const list = await page.evaluate(() => [...document.querySelectorAll('#pages .pg canvas, #thumbs canvas')]
+        .map((c) => ({ pixels: c.width, width: c.getBoundingClientRect().width })));
+      assert(list.length === 4 && list.every((c) => Math.abs(c.pixels - c.width * scale) < 2), JSON.stringify(list));
+      return true;
+    });
+    const restore = () => page.evaluate(() => { if (window.realGetContext) HTMLCanvasElement.prototype.getContext = window.realGetContext; });
+    // every update() runs on a scroll event
+    const scrolls = () => page.evaluate(async () => {
+      for (let i = 0; i < 5; i++) {
+        document.getElementById('view').dispatchEvent(new Event('scroll'));
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      }
+    });
+    // second.PDF: two pages + two thumbnails, so 4 tries per change
+    const tried = async (what, n) => {
+      await until(`${what}: tried`, async () => await page.evaluate(() => window.paintTries) >= n);
+      await scrolls();
+      await delay(300);
+      await scrolls();
+      assert.equal(await page.evaluate(() => window.paintTries), n, `${what}: paints tried`);
+    };
+    try {
+      await rescale(page, cdp, 1100, 750, 1);
+      await page.getByRole('tab').getByText(basename(second), { exact: true }).click();
+      await sharp('scale 1: sharp', 1);
+      await page.evaluate(() => {
+        window.realGetContext = HTMLCanvasElement.prototype.getContext;
+        window.paintTries = 0;
+        HTMLCanvasElement.prototype.getContext = () => { window.paintTries++; throw new Error('test: paint fails'); };
+      });
+      await rescale(page, cdp, 1100, 750, 2);
+      await tried('redraw at scale 2 fails', 4);
+      await rescale(page, cdp, 1100, 750, 1); // the old drawings are at scale 1: nothing to do
+      await tried('back at the drawn scale', 4);
+      await rescale(page, cdp, 1100, 750, 2);
+      await tried('scale 2 again', 8);
+      // the screen's scale changes and comes back while the tab is in the background
+      await page.getByRole('tab').getByText(basename(first), { exact: true }).click();
+      await rescale(page, cdp, 1100, 750, 1);
+      await rescale(page, cdp, 1100, 750, 2);
+      await scrolls();
+      await delay(300);
+      await page.evaluate(() => { window.paintTries = 0; });
+      await page.getByRole('tab').getByText(basename(second), { exact: true }).click();
+      await tried('kept tab shown after the scale changed and came back', 4);
+      await page.evaluate(() => { window.paintTries = 8; });
+      await page.keyboard.press('Control+]'); // turned: the pages have no old drawing
+      await tried('first draw of a turned page fails', 12);
+      await restore();
+      await rescale(page, cdp, 1100, 750, 1);
+      await page.keyboard.press('Control+[');
+      await sharp('paints work again: sharp', 1);
+      await rescale(page, cdp, 1100, 750, 2);
+      await sharp('and at the scale that had failed', 2);
+    } finally {
+      await restore();
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+    }
+  });
+
   // The Merge tab (vmerge-a): its page, its tab in the strip, and the yes / Cancel box.
   const mergeView = () => page.getByRole('region', { name: 'Merge PDFs' });
   const mergeTabs = () => page.locator('#tabs .tl').getByText('Merge', { exact: true });
@@ -410,6 +473,50 @@ try {
   });
   const saved = () => page.getByRole('tab', { selected: true }).getByText('merged.pdf', { exact: true }).waitFor();
   const pickPage = (file, n) => mergeView().getByRole('button', { name: `Pick ${basename(file)} p${n}`, exact: true });
+
+  await step('merge cards: a screen-scale change redraws the thumbnails sharp (lowV5)', async () => {
+    const merge = mergeView();
+    const cdp = await page.context().newCDPSession(page);
+    // tall: every thumbnail of the page mode is in view, else it is not drawn
+    const rescaleTall = (scale) => rescale(page, cdp, 1100, 1200, scale);
+    const sharp = (what, count, scale) => until(what, async () => {
+      const list = await merge.locator('.merge-thumb canvas').evaluateAll((all) =>
+        all.map((c) => ({ pixels: c.width, width: c.getBoundingClientRect().width })));
+      assert(list.length === count && list.every((c) => Math.abs(c.pixels - c.width * scale) < 2), JSON.stringify(list));
+      return true;
+    });
+    try {
+      await rescaleTall(1);
+      await page.locator('#merge').click();
+      await merge.getByRole('button', { name: 'Add files' }).click();
+      await sharp('cards at scale 1: sharp', 2, 1);
+      await rescaleTall(2);
+      await sharp('cards at another screen scale: sharp', 2, 2);
+      await rescaleTall(3);
+      await sharp('above the cap: 2x', 2, 2);
+      await merge.getByRole('switch', { name: 'Page mode' }).check();
+      await pickPage(second, 1).click();
+      await sharp('cards, page tiles and order strip: 2x', 6, 2);
+      await rescaleTall(1);
+      await sharp('cards, page tiles and order strip back at scale 1', 6, 1);
+
+      // shots last: a screenshot here puts the real screen's scale back
+      await mkdir('shots', { recursive: true });
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.screenshot({ path: `shots/lowV5-${scheme}.png` });
+      }
+      await page.emulateMedia({ colorScheme: null });
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 0, mobile: false });
+      await page.screenshot({ path: 'shots/lowV5-1024.png' });
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+    }
+    await merge.getByRole('button', { name: 'Restart', exact: true }).click();
+    await box('Remove all files?').getByRole('button', { name: 'Remove all' }).click();
+    await page.keyboard.press('Control+w'); // empty: no question
+    await until('Merge tab closed', async () => await mergeTabs().count() === 0);
+  });
 
   await step('merge Add files and validate the saved PDF', async () => {
     await page.locator('#merge').click();
@@ -495,7 +602,8 @@ try {
     assert(await merge.locator('footer button').isDisabled(), '0 pages: disabled');
 
     const thumb = row(second).locator('.merge-thumb').first();
-    const painted = () => thumb.locator('canvas').evaluate((canvas) => canvas.height);
+    // drawn at the screen's scale (lowV5): back to CSS px
+    const painted = () => thumb.locator('canvas').evaluate((canvas) => Math.round(canvas.height / Math.min(devicePixelRatio, 2)));
     await until('thumbnail drawn at 112', async () => await painted() === 112);
     await row(second).getByRole('slider', { name: `Thumbnail zoom for ${basename(second)}` }).fill('240');
     await until('zoom: bigger, drawn again', async () => Math.round((await thumb.boundingBox()).width) === 240 && await painted() === 240);
