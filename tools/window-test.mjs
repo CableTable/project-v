@@ -781,6 +781,57 @@ try {
     await mode.uncheck();
   });
 
+  await step('merge Preview: a resized window re-fits the page, sharp at the new screen scale (lowV3)', async () => {
+    const merge = mergeView();
+    const mode = merge.getByRole('switch', { name: 'Page mode' });
+    const name = basename(first), label = `${name} p1`;
+    const cdp = await page.context().newCDPSession(page);
+    const resize = (width, height, deviceScaleFactor) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+    // fits: neither side is over its room and one side fills it; sharp: one canvas pixel per screen pixel
+    const fits = (what, dialog, room) => until(what, async () => {
+      const m = await dialog.locator('.merge-preview-page').evaluate((el, magnifier) => {
+        const canvas = el.querySelector('canvas'), { width, height } = canvas.getBoundingClientRect();
+        const [maxWidth, maxHeight] = magnifier ? [el.offsetWidth - 8, el.offsetHeight - 8] : [innerWidth - 96, innerHeight - 130];
+        return { width, height, maxWidth, maxHeight, pixels: canvas.width, dpr: devicePixelRatio };
+      }, room === 'magnifier');
+      assert(Math.abs(Math.max(m.width - m.maxWidth, m.height - m.maxHeight)) < 3 && Math.abs(m.pixels - m.width * m.dpr) < 2, JSON.stringify(m));
+      return true;
+    });
+    try {
+      await resize(1100, 750, 1);
+      const card = merge.getByRole('listitem', { name, exact: true });
+      await card.getByRole('button', { name: `Preview ${name}` }).click();
+      const preview = box(`Preview ${name}`);
+      await fits('Preview opened: fits', preview);
+      await resize(900, 480, 1);
+      await fits('Preview, smaller window: fits', preview);
+      await mkdir('shots', { recursive: true });
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.screenshot({ path: `shots/lowV3-${scheme}.png` });
+      }
+      await page.emulateMedia({ colorScheme: null });
+      await resize(1024, 700, 2);
+      await fits('Preview, another screen scale: fits and sharp', preview);
+      await page.screenshot({ path: 'shots/lowV3-1024.png' });
+      await page.keyboard.press('Escape');
+      await preview.waitFor({ state: 'hidden' });
+
+      await resize(1100, 750, 1);
+      await mode.check();
+      await merge.getByRole('button', { name: `Magnify ${label}`, exact: true }).click();
+      const big = box(`Magnified ${label}`);
+      await fits('magnifier opened: fits', big, 'magnifier');
+      await resize(900, 560, 2);
+      await fits('magnifier, another screen scale: fits and sharp', big, 'magnifier');
+      await big.getByRole('button', { name: 'Close', exact: true }).click();
+      await big.waitFor({ state: 'hidden' });
+      await mode.uncheck();
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+    }
+  });
+
   await step('merge card: thumbnail and Preview show page 1 rotation, Reset puts it back', async () => {
     const merge = mergeView();
     const mode = merge.getByRole('switch', { name: 'Page mode' });
@@ -982,7 +1033,7 @@ try {
     await until("printCalls 1: the viewer's press only", () => page.evaluate(() => window.printCalls === 1));
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
 
-    for (const press of [() =>page.keyboard.press('Control+p'), () => page.locator('#print').click()]) {
+    for (const press of [() => page.keyboard.press('Control+p'), () => page.locator('#print').click()]) {
       const before = await page.evaluate(() => window.printCalls);
       await press();
       await until('window.print called', () => page.evaluate((n) => window.printCalls === n + 1, before));

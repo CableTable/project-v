@@ -196,25 +196,29 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     if (!file.pdf) return;
     openDialog(`Preview ${file.name}`, false);
     // modal: no page can be turned while it is open, so the rotation is read once
-    Object.assign(previewThumb, { file, pageIndex: 0, rotate: cardRotation(file), size: [innerWidth - 96, innerHeight - 130], dpr: 1 });
-    paintThumb(previewThumb);
+    zoom = 1;
+    Object.assign(previewThumb, { file, pageIndex: 0, rotate: cardRotation(file) });
+    fitDialog();
   }
 
   function magnify(file, pageIndex) {
     openDialog(`Magnified ${file.name} p${pageIndex + 1}`, true);
     zoom = 1;
-    Object.assign(previewThumb, { file, pageIndex, rotate: file.sheets[pageIndex].rotate, dpr: devicePixelRatio });
-    fitMagnifier();
+    Object.assign(previewThumb, { file, pageIndex, rotate: file.sheets[pageIndex].rotate });
+    fitDialog();
   }
 
-  function fitMagnifier() {
-    // offset sizes: the room the dialog gives the page; clientWidth would lose a zoomed page's scrollbars
-    fit = [previewBox.offsetWidth - 8, previewBox.offsetHeight - 8];
-    paintMagnifier();
+  // Preview and magnifier: at open and on every window resize; the screen's scale may have changed too
+  function fitDialog() {
+    previewThumb.dpr = devicePixelRatio;
+    // magnifier, offset sizes: the room the dialog gives the page; clientWidth would lose a zoomed page's scrollbars.
+    // Preview: its dialog shrinks to the page, so the room comes from the window.
+    fit = magnifierTools.hidden ? [innerWidth - 96, innerHeight - 130] : [previewBox.offsetWidth - 8, previewBox.offsetHeight - 8];
+    paintPage();
   }
-  addEventListener('resize', () => { if (preview.open && !magnifierTools.hidden) fitMagnifier(); });
+  addEventListener('resize', () => { if (preview.open) fitDialog(); });
 
-  function paintMagnifier() {
+  function paintPage() {
     previewThumb.job?.render?.cancel(); // the old picture stays until the new one is drawn
     previewThumb.size = fit.map((side) => side * zoom);
     paintThumb(previewThumb);
@@ -225,14 +229,14 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
     if (next === zoom) return;
     zoom = next;
-    paintMagnifier();
+    paintPage();
   }
 
   function turnMagnified(direction) {
     const { file, pageIndex } = previewThumb;
     turnPage(file, pageIndex, direction);
     previewThumb.rotate = file.sheets[pageIndex].rotate;
-    paintMagnifier();
+    paintPage();
   }
 
   /** One rotation per page (`file.sheets`): its tile, strip tile, magnifier and the merged file. */
