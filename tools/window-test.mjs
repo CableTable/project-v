@@ -490,9 +490,21 @@ try {
     const merge = mergeView();
     const mode = merge.getByRole('switch', { name: 'Page mode' });
     const go = merge.locator('footer button');
+    // the removed file has a pick: it goes with the file, the other file's pick stays (lowV1)
+    const strip = merge.getByRole('list', { name: 'Picked pages in merge order' });
+    const picks = (what, ...labels) => until(what, async () => {
+      assert.deepEqual(await strip.locator('li').evaluateAll((items) => items.map((item) => item.getAttribute('aria-label'))), labels);
+      assert.equal(await go.textContent(), `Merge PDF ${labels.length} ${labels.length === 1 ? 'page' : 'pages'}`);
+      return true;
+    });
+    await mode.check();
+    await pickPage(first, 1).click();
+    await pickPage(second, 2).click();
+    await picks('a pick in each file', `${basename(first)} p1`, `${basename(second)} p2`);
     await merge.getByRole('button', { name: `Remove ${basename(first)}`, exact: true }).click();
     await order('one file left, 2 pages', second);
-    await mode.check();
+    await picks('its picks went with it', `${basename(second)} p2`);
+    await pickPage(second, 2).click(); // no picks, as the checks below expect
     const onePicked = () => until('one file, one pick: enabled', async () => {
       assert.equal(await go.textContent(), 'Merge PDF 1 page');
       assert(await go.isEnabled());
@@ -708,6 +720,67 @@ try {
     await mode.uncheck();
   });
 
+  await step('merge magnifier: a resized window re-fits the page, zoomed or not (lowV1)', async () => {
+    const merge = mergeView();
+    const mode = merge.getByRole('switch', { name: 'Page mode' });
+    const label = `${basename(second)} p1`;
+    const big = box(`Magnified ${label}`);
+    const press = async (name, times) => {
+      for (let i = 0; i < times; i++) await big.getByRole('button', { name, exact: true }).click();
+    };
+    // offset sizes: the room the dialog gives the page, scrollbars or not; 8 is the app's margin
+    const measure = () => big.locator('.merge-preview-page').evaluate((el) => {
+      const { width, height } = el.querySelector('canvas').getBoundingClientRect();
+      return {
+        width, height, maxWidth: el.offsetWidth - 8, maxHeight: el.offsetHeight - 8,
+        bars: el.offsetWidth > el.clientWidth && el.offsetHeight > el.clientHeight,
+      };
+    });
+    // fits: neither side is over its room and one side fills it
+    const fits = (what) => until(what, async () => {
+      const m = await measure();
+      assert(Math.abs(Math.max(m.width - m.maxWidth, m.height - m.maxHeight)) < 3, JSON.stringify(m));
+      return true;
+    });
+    const cdp = await page.context().newCDPSession(page);
+    // deviceScaleFactor 0: keep the screen's own, only the window size changes
+    const resize = (width, height) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 0, mobile: false });
+
+    await mode.check();
+    try {
+      await resize(1100, 750);
+      await merge.getByRole('button', { name: `Magnify ${label}`, exact: true }).click();
+      await fits('opened: fits');
+      await resize(900, 560);
+      await fits('smaller window: fits');
+      await resize(1024, 700);
+      await fits('bigger window: fits');
+      await mkdir('shots', { recursive: true });
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.screenshot({ path: `shots/lowV1-${scheme}.png` });
+      }
+      await page.emulateMedia({ colorScheme: null });
+
+      await press('Zoom in', 4);
+      await until('zoomed: both scrollbars', async () => (await measure()).bars);
+      await press('Zoom out', 4);
+      await fits('zoomed in and back: still fits');
+      // resized while the zoomed page has scrollbars: they must not shrink the fit
+      await press('Zoom in', 4);
+      await until('zoomed again: both scrollbars', async () => (await measure()).bars);
+      await resize(900, 560);
+      await press('Zoom out', 4);
+      await fits('resized while zoomed: still fits');
+      await page.screenshot({ path: 'shots/lowV1-resized.png' });
+      await press('Close', 1);
+      await big.waitFor({ state: 'hidden' });
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+    }
+    await mode.uncheck();
+  });
+
   await step('merge card: thumbnail and Preview show page 1 rotation, Reset puts it back', async () => {
     const merge = mergeView();
     const mode = merge.getByRole('switch', { name: 'Page mode' });
@@ -740,6 +813,9 @@ try {
 
     await cardDrawn('card portrait at first', second, false);
     await mode.check();
+    // turned while the card is still portrait, so a card that follows page 2 shows (lowV1)
+    await merge.getByRole('button', { name: `Rotate 90° ${basename(second)} p2` }).click();
+    await cardDrawn('page 2 does not decide the card', second, false);
     await merge.getByRole('button', { name: `Magnify ${label}`, exact: true }).click();
     await big.getByRole('button', { name: 'Rotate left', exact: true }).click();
     await drawn('magnifier turned', big.locator('canvas'), true);
@@ -750,8 +826,6 @@ try {
 
     await merge.getByRole('button', { name: `Rotate 90° ${basename(first)} p1` }).click();
     await cardDrawn('row tile rotate turns the card', first, true);
-    await merge.getByRole('button', { name: `Rotate 90° ${basename(second)} p2` }).click();
-    await cardDrawn('page 2 does not decide the card', second, true);
 
     await mkdir('shots', { recursive: true });
     await card(first).evaluate((el) => el.scrollIntoView({ block: 'center' }));
@@ -808,6 +882,16 @@ try {
     // live drag: the other card shifts while the button is still down
     const from = await card(first).locator('.merge-thumb').boundingBox();
     const to = await card(second).locator('.merge-thumb').boundingBox();
+    // Esc mid-drag cancels the drag: the old order comes back (lowV1)
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+    await page.mouse.move(to.x + to.width / 2 + 2, to.y + to.height / 2);
+    await order('shifted before Esc', second, first);
+    await page.keyboard.press('Escape');
+    await order('Esc mid-drag: the old order is back', first, second);
+    await page.mouse.up();
+    await order('still the old order after the button is up', first, second);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
@@ -887,12 +971,18 @@ try {
     await page.locator('#merge').click();
     await mergeView().waitFor();
     await page.keyboard.press('Control+p');
+    // a print job shows this line at once; its pages and its window.print() come later
+    assert.equal(await page.locator('#msgs').getByText(/^Preparing print/).count(), 0, 'the Merge tab started a print');
     assert.equal(await imgCount(), 0);
     assert.equal(await page.evaluate(() => window.printCalls), 0);
     await page.keyboard.press('Control+w');
     await mergeView().waitFor({ state: 'hidden' });
+    // a Ctrl+P that does print: one call in all means the Merge tab's press gave none (lowV1)
+    await page.keyboard.press('Control+p');
+    await until("printCalls 1: the viewer's press only", () => page.evaluate(() => window.printCalls === 1));
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
 
-    for (const press of [() => page.keyboard.press('Control+p'), () => page.locator('#print').click()]) {
+    for (const press of [() =>page.keyboard.press('Control+p'), () => page.locator('#print').click()]) {
       const before = await page.evaluate(() => window.printCalls);
       await press();
       await until('window.print called', () => page.evaluate((n) => window.printCalls === n + 1, before));

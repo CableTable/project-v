@@ -203,10 +203,16 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
   function magnify(file, pageIndex) {
     openDialog(`Magnified ${file.name} p${pageIndex + 1}`, true);
     zoom = 1;
-    fit = [previewBox.clientWidth - 8, previewBox.clientHeight - 8];
     Object.assign(previewThumb, { file, pageIndex, rotate: file.sheets[pageIndex].rotate, dpr: devicePixelRatio });
+    fitMagnifier();
+  }
+
+  function fitMagnifier() {
+    // offset sizes: the room the dialog gives the page; clientWidth would lose a zoomed page's scrollbars
+    fit = [previewBox.offsetWidth - 8, previewBox.offsetHeight - 8];
     paintMagnifier();
   }
+  addEventListener('resize', () => { if (preview.open && !magnifierTools.hidden) fitMagnifier(); });
 
   function paintMagnifier() {
     previewThumb.job?.render?.cancel(); // the old picture stays until the new one is drawn
