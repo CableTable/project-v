@@ -488,14 +488,17 @@ view.addEventListener('scroll', () => {
   requestAnimationFrame(() => { queued = false; update(); });
 });
 
+// T22: not 0 on a page turned 90 / 270 (its own /Rotate + the view's): its lines run down the screen
+const turnedOf = (pg) => ((cur.live.get(+pg?.dataset.i)?.page?.rotate ?? 0) + cur.rot) % 180;
+
 // T17: a left press on text (or a word gap (no wider than the line height)) selects (T22c: from a gap by hand); anywhere else in the view it drags the view (pan).
 view.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !cur) return;
   const r = view.getBoundingClientRect();
   if (e.clientX - r.left >= view.clientWidth || e.clientY - r.top >= view.clientHeight) return; // a scrollbar: native
   const pg = e.target.closest('.pg'), spans = pg?.querySelectorAll('.find-text-layer span:not(.markedContent)') ?? [];
-  // T22: on a page turned 90 / 270 (its own /Rotate + the view's) the lines run down the screen: x and y swap, so a "word gap" is still along a line
-  const turned = ((cur.live.get(+pg?.dataset.i)?.page?.rotate ?? 0) + cur.rot) % 180, rects = Array.from(spans, (s) => {
+  // T22: on a turned page x and y swap, so a "word gap" is still along a line
+  const turned = turnedOf(pg), rects = Array.from(spans, (s) => {
     const b = s.getBoundingClientRect();
     return turned ? { left: b.top, right: b.bottom, top: b.left, bottom: b.right } : b;
   });
@@ -504,7 +507,7 @@ view.addEventListener('mousedown', (e) => {
     selecting = true;
     // a double or Shift click, and a press on a span with a word, stay native (pdf.js's space span is part of the gap)
     const onWord = e.target.matches('span:not(.markedContent)') && e.target.textContent.trim();
-    if (e.detail === 1 && !e.shiftKey && !onWord) dragFromGap(e, turned);
+    if (e.detail === 1 && !e.shiftKey && !onWord) dragFromGap(e, pg);
     return;
   }
   e.preventDefault(); // no selection starts, and none is dragged
@@ -519,15 +522,15 @@ view.addEventListener('mousedown', (e) => {
 });
 /** T22c: Chromium highlights nothing dragged from bare gap, so this drag extends the selection itself.
  *  shortcut: no auto-scroll at the view's edge (the wheel works), add it if someone misses it. */
-function dragFromGap(e, turned) {
+function dragFromGap(e, start) {
   let x = e.clientX, y = e.clientY;
-  const from = caretNear(x, y, turned);
+  const from = caretNear(x, y, start);
   if (!from) return;
   e.preventDefault();
   view.focus({ preventScroll: true });
   const selection = getSelection();
   selection.collapse(from.startContainer, from.startOffset);
-  const extend = () => { const to = caretNear(x, y, turned); if (to) selection.extend(to.startContainer, to.startOffset); };
+  const extend = () => { const to = caretNear(x, y, start); if (to) selection.extend(to.startContainer, to.startOffset); };
   const move = (m) => { x = m.clientX; y = m.clientY; extend(); };
   const end = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', end); removeEventListener('blur', end); view.removeEventListener('scroll', extend); };
   addEventListener('mousemove', move);
@@ -535,11 +538,20 @@ function dragFromGap(e, turned) {
   addEventListener('blur', end);
   view.addEventListener('scroll', extend);
 }
-/** The caret at the character nearest to (x, y): the nearest line first, then the nearest along it (turned: lines run down the screen). */
-function caretNear(x, y, turned) {
+/** The caret at the character nearest to (x, y), on the page under it (else the nearest page, a tie to `start`):
+ *  the nearest line first, then the nearest along it (turned: lines run down the screen). */
+function caretNear(x, y, start) {
+  const off = (b) => [Math.max(b.left - x, x - b.right, 0), Math.max(b.top - y, y - b.bottom, 0)];
+  let page = null, near = Infinity;
+  for (const slot of view.querySelectorAll('.pg')) {
+    const d = Math.hypot(...off(slot.getBoundingClientRect()));
+    if (d < near || (d === near && slot === start)) { near = d; page = slot; }
+  }
+  if (!page) return null; // the document closed during the drag
+  const turned = turnedOf(page);
   let best = null, least = Infinity;
-  for (const span of view.querySelectorAll('.find-text-layer span:not(.markedContent)')) {
-    const b = span.getBoundingClientRect(), dx = Math.max(b.left - x, x - b.right, 0), dy = Math.max(b.top - y, y - b.bottom, 0);
+  for (const span of page.querySelectorAll('.find-text-layer span:not(.markedContent)')) {
+    const b = span.getBoundingClientRect(), [dx, dy] = off(b);
     const far = turned ? dx * 1e6 + dy : dy * 1e6 + dx;
     if (b.width && b.height && far < least) { least = far; best = b; }
   }
