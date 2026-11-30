@@ -30,7 +30,7 @@ export function createConfirm() {
   dialog.onclick = (event) => { if (event.target === dialog) answer(false); };
   dialog.onkeydown = (event) => {
     event.stopPropagation(); // no Ctrl+W / Ctrl+Tab under the box
-    if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'p') event.preventDefault();
+    if (event.ctrlKey && !event.altKey && ['p', 's'].includes(event.key.toLowerCase())) event.preventDefault();
   };
 
   const ask = (text, yes) => {
@@ -82,7 +82,7 @@ export function createCloseAsk({ ask, count, api, dirty = () => false, asking = 
   dialog.onclick = (event) => { if (event.target === dialog) answer('cancel'); };
   dialog.onkeydown = (event) => {
     event.stopPropagation(); // no Ctrl+W / Ctrl+Tab under the box
-    if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'p') event.preventDefault(); // else WebView2 prints the app UI
+    if (event.ctrlKey && !event.altKey && ['p', 's'].includes(event.key.toLowerCase())) event.preventDefault(); // else WebView2 prints / saves the app UI
     if (event.key === 'Enter' && event.target === dontAsk) { event.preventDefault(); answer('all'); }
   };
 

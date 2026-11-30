@@ -195,11 +195,11 @@ test('T21: text layer boxes match the drawn glyphs, a selection paints no text o
   // T21b: Find draws on the rescaled bold span (the first hit is the bold Helvetica run, still at 200%)
   await tab.click('#find');
   await tab.fill('#find-query', 'Number');
-  await tab.waitForFunction(() => CSS.highlights.get('pdf-find-current')?.size);
-  const hit = await tab.evaluate(() => {
+  const hit = await (await tab.waitForFunction(() => {
+    if (!CSS.highlights.get('pdf-find-current')?.size) return null;
     const r = [...CSS.highlights.get('pdf-find-current')][0].getBoundingClientRect(), c = document.querySelector('.pg canvas').getBoundingClientRect();
     return [r.left - c.left, r.right - c.left];
-  });
+  })).jsonValue();
   const word = [0, 6].map((n) => (LEFT + advance(fonts[0], TEXT.indexOf('Number') + n)) * 8 / 3); // canvas px per point at 200%
   assert.ok(hit.every((x, i) => Math.abs(x - word[i]) <= 2), `find hit ${hit} vs the drawn word ${word}`);
 });
@@ -346,11 +346,11 @@ test('T22: on a page turned 90 degrees the text layer sits on the glyphs; select
 
   await tab.click('#find');
   await tab.fill('#find-query', 'Number');
-  await tab.waitForFunction(() => CSS.highlights.get('pdf-find-current')?.size);
-  const hit = await tab.evaluate(() => {
+  const hit = await (await tab.waitForFunction(() => {
+    if (!CSS.highlights.get('pdf-find-current')?.size) return null;
     const r = [...CSS.highlights.get('pdf-find-current')][0].getBoundingClientRect(), c = document.querySelector('.pg canvas').getBoundingClientRect();
     return [r.top - c.top, r.bottom - c.top];
-  });
+  })).jsonValue();
   const word = [from, from + 6].map((n) => along(fonts[0], n));
   assert.ok(hit.every((y, i) => Math.abs(y - word[i]) <= 2), `find hit ${hit} vs the drawn word ${word}`);
 });
@@ -436,4 +436,30 @@ test('T22c: a drag from a bare word gap selects from the nearest character, at e
     await tab.close();
   }
   assert.deepEqual(got, want);
+});
+
+test('lowV2: a drag from a page-1 line onto a page-2 line with another /Rotate ends on that line', { timeout: 60_000 }, async (t) => {
+  const pdf = await PDFDocument.create(), first = pdf.addPage([300, 100]), second = pdf.addPage([300, 100]);
+  second.setRotation(degrees(90)); // its lines run down the screen
+  const sans = await pdf.embedFont(StandardFonts.Helvetica), serif = await pdf.embedFont(StandardFonts.TimesRoman);
+  first.drawText('Hello', { x: LEFT, y: 60, size: SIZE, font: sans });
+  first.drawText('World', { x: LEFT + sans.widthOfTextAtSize('Hello', SIZE) + 8, y: 60, size: SIZE, font: serif });
+  second.drawText('Short', { x: LEFT, y: 60, size: SIZE, font: sans });
+  second.drawText('A much longer line beside the first one', { x: LEFT, y: 30, size: SIZE, font: sans });
+  const tab = await (await startApp(t)).open(Buffer.from(await pdf.save()).toString('base64'));
+  await tab.waitForFunction(() => {
+    const layers = [...document.querySelectorAll('.find-text-layer')];
+    return layers.length === 2 && layers[0].textContent.includes('World') && layers[1].textContent.includes('longer');
+  }, null, { timeout: 5000 });
+  const box = (text) => tab.locator('.find-text-layer span', { hasText: text }).boundingBox();
+  const world = await box('World'), short = await box('Short'), long = await box('longer');
+  // just past the end of "Short", beside the long line: only page 2's own turn makes "Short" the nearest line
+  const to = [short.x + short.width / 2, short.y + short.height + 30];
+  assert.ok(to[1] < long.y + long.height && to[0] > long.x + long.width, `the end point is beside the long line: ${JSON.stringify([short, long])}`);
+  await tab.mouse.move(world.x - 2, world.y + world.height / 2); // bare word gap: the drag extends by hand
+  await tab.mouse.down();
+  await tab.mouse.move(...to, { steps: 5 });
+  await tab.mouse.up();
+  const end = await tab.evaluate(() => { const el = getSelection().focusNode.parentElement; return [el.closest('.pg').dataset.i, el.textContent]; });
+  assert.deepEqual(end, ['1', 'Short']);
 });

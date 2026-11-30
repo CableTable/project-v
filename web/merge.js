@@ -90,21 +90,27 @@ export function setFilePages(files, pages, file, replacement) {
   return [...pages.slice(0, start), ...replacement, ...pages.slice(start + count)];
 }
 
-export function replacePageRange(files, pages, file, range) {
+/** "1-3, 7" -> 0-based page indices in the order typed (empty text: none). Throws on a bad part, a page outside 1..pageCount or a page twice. */
+export function parsePageRange(range, pageCount) {
   const indices = new Set();
   for (const part of range.trim() ? range.split(',') : []) {
     const match = /^(\d+)\s*(?:-\s*(\d+))?$/.exec(part.trim());
     const first = Number(match?.[1]), last = Number(match?.[2] ?? first);
-    if (!match || first < 1 || last < first || last > file.pageCount) {
-      throw new Error(`Use page numbers from 1 to ${file.pageCount}, e.g. 1, 3-5.`);
+    if (!match || first < 1 || last < first || last > pageCount) {
+      throw new Error(`Use page numbers from 1 to ${pageCount}, e.g. 1, 3-5.`);
     }
     for (let n = first; n <= last; n++) {
       if (indices.has(n - 1)) throw new Error('Enter each page only once.');
       indices.add(n - 1);
     }
   }
+  return [...indices];
+}
+
+export function replacePageRange(files, pages, file, range) {
+  const indices = parsePageRange(range, file.pageCount);
   const old = new Map(pages.filter((page) => page.file === file).map((page) => [page.pageIndex, page]));
-  const replacement = [...indices].map((pageIndex) => old.get(pageIndex) ?? { file, pageIndex, rotate: 0 });
+  const replacement = indices.map((pageIndex) => old.get(pageIndex) ?? { file, pageIndex, rotate: 0 });
   return setFilePages(files, pages, file, replacement);
 }
 
@@ -165,8 +171,82 @@ function writeOutlines(merged, bookmarks, { PDFName, PDFHexString }) {
   merged.catalog.set(PDFName.of('Outlines'), rootRef);
 }
 
+/** A destination as its array: an explicit one as it is, a name looked up in the catalog's /Dests or the name tree. */
+function destArray(source, dest, { PDFName, PDFString, PDFHexString, PDFArray, PDFDict }) {
+  const { catalog, context } = source;
+  const isName = dest instanceof PDFName;
+  if (isName || dest instanceof PDFString || dest instanceof PDFHexString) {
+    const wanted = dest.decodeText();
+    let found = isName ? catalog.lookupMaybe(PDFName.of('Dests'), PDFDict)?.get(dest) : undefined;
+    const queue = isName ? [] : [catalog.lookupMaybe(PDFName.of('Names'), PDFDict)?.lookup(PDFName.of('Dests'))];
+    const seen = new Set(); // a damaged tree may loop
+    while (!found && queue.length) {
+      const node = queue.pop();
+      if (!(node instanceof PDFDict) || seen.has(node)) continue;
+      seen.add(node);
+      const names = node.lookup(PDFName.of('Names')), kids = node.lookup(PDFName.of('Kids'));
+      for (let i = 0; i < (names?.size() ?? 0); i += 2) if (names.lookup(i).decodeText() === wanted) found = names.get(i + 1);
+      for (let i = 0; i < (kids?.size() ?? 0); i++) queue.push(kids.lookup(i));
+    }
+    dest = context.lookup(found);
+    if (dest instanceof PDFDict) dest = dest.lookup(PDFName.of('D'));
+  }
+  return dest instanceof PDFArray ? dest : null;
+}
+
+/** T23b: a kept page's link to a left-out page is removed; one to a kept page gets an explicit array (the names are not copied). */
+function fixLinks(source, kept, pdfLib) {
+  const { PDFName, PDFDict, PDFArray, PDFNumber } = pdfLib;
+  const sourcePages = source.getPages();
+  const keptRefs = new Set(kept.map((i) => sourcePages[i].ref));
+  for (const i of kept) {
+    const annots = sourcePages[i].node.lookup(PDFName.of('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    for (let a = annots.size() - 1; a >= 0; a--) {
+      const annot = annots.lookup(a);
+      if (!(annot instanceof PDFDict) || annot.lookup(PDFName.of('Subtype')) !== PDFName.of('Link')) continue;
+      const action = annot.lookup(PDFName.of('A'));
+      const goTo = action instanceof PDFDict && action.lookup(PDFName.of('S')) === PDFName.of('GoTo');
+      const [holder, key] = annot.has(PDFName.of('Dest')) ? [annot, PDFName.of('Dest')] : goTo ? [action, PDFName.of('D')] : [];
+      if (!holder) continue; // a web address or another action: no page in it
+      let dest = null, page;
+      try {
+        dest = destArray(source, holder.lookup(key), pdfLib);
+        page = dest?.get(0);
+        if (page instanceof PDFNumber) { // a page number instead of a reference
+          page = sourcePages[page.asNumber()]?.ref;
+          if (page) (dest = dest.clone()).set(0, page);
+        }
+      } catch (error) { console.warn('Read a link destination', error); } // a damaged one goes, the file is still saved
+      if (keptRefs.has(page)) holder.set(key, dest);
+      else annots.remove(a);
+    }
+  }
+}
+
+/** pdf-lib's copyPages follows every reference, so a link (or /P, a form field...) would bring a second or left-out page along.
+ *  Here each source page reference leads to the kept page's copy, or to null. */
+function copyPagesOnly(merged, source, indices, pdfLib) {
+  const { PDFObjectCopier, PDFPage, PDFPageLeaf, PDFNull } = pdfLib;
+  const copier = PDFObjectCopier.for(source.context, merged.context);
+  for (const [ref, object] of source.context.enumerateIndirectObjects()) {
+    if (object instanceof PDFPageLeaf) copier.traversedObjects.set(ref, PDFNull);
+  }
+  const sourcePages = source.getPages();
+  const refs = indices.map((i) => {
+    const ref = merged.context.nextRef();
+    copier.traversedObjects.set(sourcePages[i].ref, ref);
+    return ref;
+  });
+  return indices.map((i, n) => {
+    const node = copier.copy(sourcePages[i].node);
+    merged.context.assign(refs[n], node);
+    return PDFPage.of(node, refs[n], merged);
+  });
+}
+
 /** Pages are in output order; each file provides its name and bytes or an open pdf.js document. */
-export async function mergePdfs(pages, { bookmarkPerFile = true, keepBookmarks = true } = {}) {
+export async function mergePdfs(pages, { bookmarkPerFile = true, keepBookmarks = true, keepTitle = false } = {}) {
   if (!pages.length) throw new Error('Add at least one PDF page to merge.');
   const pdfLib = await import('./vendor/pdf-lib/pdf-lib.esm.min.mjs');
   const { PDFDocument, degrees } = pdfLib;
@@ -176,7 +256,15 @@ export async function mergePdfs(pages, { bookmarkPerFile = true, keepBookmarks =
     try {
       const bytes = file.bytes ?? await file.pdf.getData();
       const source = await PDFDocument.load(bytes, { throwOnInvalidObject: true });
-      const copied = await merged.copyPages(source, group.map(({ pageIndex }) => pageIndex));
+      const indices = group.map(({ pageIndex }) => pageIndex);
+      fixLinks(source, indices, pdfLib);
+      const copied = copyPagesOnly(merged, source, indices, pdfLib);
+      if (keepTitle) {
+        try {
+          const title = source.getTitle();
+          if (title) merged.setTitle(title);
+        } catch (error) { console.warn('Read the document title', error); }
+      }
       const targets = new Map();
       for (const [i, page] of group.entries()) {
         const copy = copied[i];

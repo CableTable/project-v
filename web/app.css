@@ -79,12 +79,17 @@ input.fld{font:inherit;color:inherit;min-width:0;width:3ch;box-sizing:content-bo
 #msgs div{display:flex;gap:8px;align-items:center;padding:4px 10px;background:var(--sel);border-bottom:1px solid var(--line)}
 #msgs span{flex:1}
 /* close-request box (T16) and the yes / Cancel box (vmerge-a); padding on the inner div so a click on the dialog itself is the backdrop */
-:is(#close-ask,#confirm-ask){padding:0;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);box-shadow:0 8px 28px #0005}
-:is(#close-ask,#confirm-ask)::backdrop{background:#0006}
-:is(#close-ask,#confirm-ask)>div{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
-:is(#close-ask,#confirm-ask) h2{margin:0;font-size:16px}
-:is(#close-ask,#confirm-ask) div div{display:flex;gap:6px;justify-content:flex-end}
-:is(#close-ask,#confirm-ask) button{padding-block:5px}
+:is(#close-ask,#confirm-ask,#save-as-ask){padding:0;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);box-shadow:0 8px 28px #0005}
+:is(#close-ask,#confirm-ask,#save-as-ask)::backdrop{background:#0006}
+:is(#close-ask,#confirm-ask,#save-as-ask)>div{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
+:is(#close-ask,#confirm-ask,#save-as-ask) h2{margin:0;font-size:16px}
+:is(#close-ask,#confirm-ask,#save-as-ask) div div{display:flex;gap:6px;justify-content:flex-end}
+:is(#close-ask,#confirm-ask,#save-as-ask) button{padding-block:5px}
+/* T23 Save as options: the message line keeps its height, so the box does not jump */
+#save-as-ask fieldset{display:flex;flex-direction:column;gap:6px;min-width:260px;margin:0;border:1px solid var(--line);border-radius:4px}
+#save-as-ask input[type=text]{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:3px;padding:2px 5px}
+#save-as-ask p{margin:0;min-height:1.4em;color:#c62828}
+@media (prefers-color-scheme:dark){#save-as-ask p{color:#ff8a80}}
 /* printing (T11): only #print-root (one .pp > img per PDF page, filled by print-ui.js, which also writes one @page pN per page size) is printed */
 #print-root{display:none}
 @media print{

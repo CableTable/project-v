@@ -4,6 +4,7 @@ import {
 } from './merge.js';
 
 import { NO_PDF_PART, isAi, hasPdfHeader } from './ai-file.js';
+import { screenScale, watchScale } from './scale-watch.js';
 
 export const filters = [{ name: 'PDF or AI', extensions: ['pdf', 'ai'] }]; // not OPEN_EXTS: a TIFF cannot be merged (T13)
 export const saveFilters = [{ name: 'PDF', extensions: ['pdf'] }]; // the merged file is always a .pdf
@@ -42,7 +43,7 @@ function clearThumb(thumb) {
 const cardRotation = (file) => file.sheets[0]?.rotate ?? 0;
 
 async function paintThumb(thumb) {
-  const { file, pageIndex, rotate, box, size: [maxWidth, maxHeight] = [72, 88], dpr = 1 } = thumb;
+  const { file, pageIndex, rotate, box, size: [maxWidth, maxHeight] = [72, 88], dpr = screenScale() } = thumb;
   const job = {};
   thumb.job = job;
   try {
@@ -180,7 +181,7 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
   }, { passive: false });
   preview.onkeydown = (event) => {
     event.stopPropagation(); // no Ctrl+W / Ctrl+Tab under the box
-    if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'p') event.preventDefault(); // else WebView2 prints the app UI
+    if (event.ctrlKey && !event.altKey && ['p', 's'].includes(event.key.toLowerCase())) event.preventDefault(); // else WebView2 prints / saves the app UI
   };
   document.body.append(preview);
 
@@ -196,19 +197,33 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     if (!file.pdf) return;
     openDialog(`Preview ${file.name}`, false);
     // modal: no page can be turned while it is open, so the rotation is read once
-    Object.assign(previewThumb, { file, pageIndex: 0, rotate: cardRotation(file), size: [innerWidth - 96, innerHeight - 130], dpr: 1 });
-    paintThumb(previewThumb);
+    zoom = 1;
+    Object.assign(previewThumb, { file, pageIndex: 0, rotate: cardRotation(file) });
+    fitDialog();
   }
 
   function magnify(file, pageIndex) {
     openDialog(`Magnified ${file.name} p${pageIndex + 1}`, true);
     zoom = 1;
-    fit = [previewBox.clientWidth - 8, previewBox.clientHeight - 8];
-    Object.assign(previewThumb, { file, pageIndex, rotate: file.sheets[pageIndex].rotate, dpr: devicePixelRatio });
-    paintMagnifier();
+    Object.assign(previewThumb, { file, pageIndex, rotate: file.sheets[pageIndex].rotate });
+    fitDialog();
   }
 
-  function paintMagnifier() {
+  // Preview and magnifier: at open, on every window resize and on a new screen scale
+  function fitDialog() {
+    previewThumb.dpr = devicePixelRatio;
+    // magnifier, offset sizes: the room the dialog gives the page; clientWidth would lose a zoomed page's scrollbars.
+    // Preview: its dialog shrinks to the page, so the room comes from the window.
+    fit = magnifierTools.hidden ? [innerWidth - 96, innerHeight - 130] : [previewBox.offsetWidth - 8, previewBox.offsetHeight - 8];
+    paintPage();
+  }
+  addEventListener('resize', () => { if (preview.open) fitDialog(); });
+  watchScale(() => {
+    if (preview.open) fitDialog();
+    thumbs.forEach(repaint); // cards, page tiles, order strip: one in view is painted again
+  });
+
+  function paintPage() {
     previewThumb.job?.render?.cancel(); // the old picture stays until the new one is drawn
     previewThumb.size = fit.map((side) => side * zoom);
     paintThumb(previewThumb);
@@ -219,14 +234,14 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
     if (next === zoom) return;
     zoom = next;
-    paintMagnifier();
+    paintPage();
   }
 
   function turnMagnified(direction) {
     const { file, pageIndex } = previewThumb;
     turnPage(file, pageIndex, direction);
     previewThumb.rotate = file.sheets[pageIndex].rotate;
-    paintMagnifier();
+    paintPage();
   }
 
   /** One rotation per page (`file.sheets`): its tile, strip tile, magnifier and the merged file. */

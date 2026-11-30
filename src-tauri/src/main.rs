@@ -101,6 +101,17 @@ fn test_merge_target(app: tauri::AppHandle) -> Result<Option<PathBuf>, String> {
     Ok(Some(target))
 }
 
+/// T23: the window test's Save as target, in place of the Windows dialog.
+#[tauri::command]
+fn test_save_target(app: tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = test_root()? else { return Ok(None) };
+    let out = dir.join("out");
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let target = out.join("saved.pdf");
+    app.fs_scope().allow_file(&target).map_err(|e| e.to_string())?;
+    Ok(Some(target))
+}
+
 const WHEEL_LOG_CAP: u64 = 1 << 20;
 
 /// T10 ⚙ "Log wheel events": appends `line` to wheel-log.txt in the app data folder and returns its path ("" only makes the file).
@@ -269,6 +280,7 @@ fn main() {
             test_dir,
             test_merge_inputs,
             test_merge_target,
+            test_save_target,
             wheel_log,
             project_d::open_in_d,
             project_d::set_d_path

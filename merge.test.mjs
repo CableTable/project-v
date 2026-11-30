@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { degrees, PDFDocument, PDFHexString, PDFName } from './web/vendor/pdf-lib/pdf-lib.esm.min.mjs';
+import { degrees, PDFDocument, PDFHexString, PDFName, PDFPageLeaf } from './web/vendor/pdf-lib/pdf-lib.esm.min.mjs';
 import * as merge from './web/merge.js';
 
 const {
@@ -235,6 +235,28 @@ test('merge writes remapped outlines for kept pages and promotes kept children',
   assert.deepEqual(await outlines(await mergePdfs(pages, { bookmarkPerFile: false })), children);
   assert.deepEqual(await outlines(await mergePdfs(pages, { keepBookmarks: false })), [['同じ', 0, []], ['同じ', 1, []]]);
   assert.deepEqual(await outlines(await mergePdfs(pages, { bookmarkPerFile: false, keepBookmarks: false })), []);
+});
+
+test('merge: a link to a left-out page is removed; a link to a kept page follows it to its new place', async () => {
+  const source = await PDFDocument.create();
+  const [first, second, third] = [101, 102, 103].map((width) => source.addPage([width, 200]));
+  const { context } = source;
+  first.node.set(PDFName.of('Annots'), context.obj([second, third].map((page) => context.register(context.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 10, 10], P: first.ref, Dest: [page.ref, 'Fit'],
+  })))));
+  const a = { name: 'a.pdf', bytes: await source.save() };
+  const b = { name: 'b.pdf', bytes: await pdf([201]) };
+  const bytes = await mergePdfs([{ file: a, pageIndex: 2 }, { file: b, pageIndex: 0 }, { file: a, pageIndex: 0 }]);
+  const merged = await PDFDocument.load(bytes);
+  assert.equal(merged.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFPageLeaf).length, 3, '/Page objects');
+  const task = await loadMergePdf(bytes.slice());
+  try {
+    const doc = await task.promise;
+    const annots = await (await doc.getPage(3)).getAnnotations();
+    assert.deepEqual(await Promise.all(annots.map(({ dest }) => doc.getPageIndex(dest[0]))), [0]);
+  } finally {
+    await task.destroy();
+  }
 });
 
 test('an .ai input is merged like a PDF and its bookmark name loses the .ai', async () => {
