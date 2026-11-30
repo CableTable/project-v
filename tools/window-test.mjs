@@ -150,6 +150,16 @@ async function rendered(page, number) {
   }, number);
 }
 
+// Only the screen's scale, never with a new size: at once, a CI runner told the page the size before the scale.
+// Emulation announces a scale-only change at the next media change only, so make one.
+async function rescale(page, cdp, width, height, deviceScaleFactor) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+  for (const colorScheme of ['dark', null]) {
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.emulateMedia({ colorScheme });
+  }
+}
+
 async function viewerTimings(page) {
   const samples = await page.locator('#view').evaluate(async (view) => {
     const frame = () => new Promise((done) => requestAnimationFrame(done));
@@ -340,6 +350,52 @@ try {
     } finally {
       await cdp.send('Emulation.clearDeviceMetricsOverride');
       await page.emulateMedia({ colorScheme: null });
+    }
+  });
+
+  await step('viewer: a screen-scale change redraws pages and thumbnails sharp (lowV4)', async () => {
+    const tab = (path) => page.getByRole('tab').getByText(basename(path), { exact: true });
+    const cdp = await page.context().newCDPSession(page);
+    const all = '#pages .pg canvas, #thumbs canvas'; // second.PDF: two pages, two thumbnails
+    const canvases = () => page.evaluate((all) => ({ dpr: devicePixelRatio, list: [...document.querySelectorAll(all)]
+      .map((c) => ({ pixels: c.width, width: c.getBoundingClientRect().width, mark: c.dataset.mark })) }), all);
+    const sharp = (what, scale) => until(what, async () => {
+      const m = await canvases();
+      assert(m.list.length === 4 && m.list.every((c) => Math.abs(c.pixels - c.width * scale) < 2), JSON.stringify(m));
+      return true;
+    });
+    try {
+      await rescale(page, cdp, 1100, 750, 1);
+      await tab(second).click();
+      await sharp('scale 1: sharp', 1);
+      await rescale(page, cdp, 1100, 750, 2);
+      await sharp('another screen scale: pages and thumbnails sharp', 2);
+
+      // above the 2x cap nothing is drawn again: the same canvases stay
+      await page.evaluate((all) => document.querySelectorAll(all).forEach((c) => { c.dataset.mark = 'old'; }), all);
+      await rescale(page, cdp, 1100, 750, 3);
+      await delay(500); // longer than a repaint's 200 ms zoom delay plus the render
+      const above = await canvases();
+      assert(Math.round(above.dpr) === 3 && above.list.length === 4 && above.list.every((c) => c.mark === 'old'), `above the cap: ${JSON.stringify(above)}`);
+
+      // a tab kept drawn in the background redraws when it is shown again
+      await tab(first).click();
+      await rescale(page, cdp, 1100, 750, 1);
+      await tab(second).click();
+      await sharp('kept tab shown at another screen scale: sharp', 1);
+
+      // shots last: a screenshot here puts the real screen's scale back
+      await mkdir('shots', { recursive: true });
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.screenshot({ path: `shots/lowV4-${scheme}.png` });
+      }
+      await page.emulateMedia({ colorScheme: null });
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 0, mobile: false });
+      await rendered(page, 1);
+      await page.screenshot({ path: 'shots/lowV4-1024.png' });
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
     }
   });
 
@@ -787,15 +843,6 @@ try {
     const name = basename(first), label = `${name} p1`;
     const cdp = await page.context().newCDPSession(page);
     const resize = (width, height, deviceScaleFactor) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
-    // Only the screen's scale, never with a new size: at once, a CI runner told the page the size before the scale.
-    // Emulation announces a scale-only change at the next media change only, so make one.
-    const rescale = async (width, height, scale) => {
-      await resize(width, height, scale);
-      for (const colorScheme of ['dark', null]) {
-        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-        await page.emulateMedia({ colorScheme });
-      }
-    };
     // fits: neither side is over its room and one side fills it; sharp: one canvas pixel per screen pixel
     const fits = (what, dialog, room) => until(what, async () => {
       const m = await dialog.locator('.merge-preview-page').evaluate((el, magnifier) => {
@@ -820,7 +867,7 @@ try {
         await page.screenshot({ path: `shots/lowV3-${scheme}.png` });
       }
       await page.emulateMedia({ colorScheme: null });
-      await rescale(900, 480, 2);
+      await rescale(page, cdp, 900, 480, 2);
       await fits('Preview, another screen scale: fits and sharp', preview);
       await resize(1024, 700, 2);
       await fits('Preview, bigger window at that scale: fits and sharp', preview);
@@ -833,7 +880,7 @@ try {
       await merge.getByRole('button', { name: `Magnify ${label}`, exact: true }).click();
       const big = box(`Magnified ${label}`);
       await fits('magnifier opened: fits', big, 'magnifier');
-      await rescale(1100, 750, 2);
+      await rescale(page, cdp, 1100, 750, 2);
       await fits('magnifier, another screen scale: fits and sharp', big, 'magnifier');
       await resize(900, 560, 2);
       await fits('magnifier, smaller window at that scale: fits and sharp', big, 'magnifier');
@@ -1209,7 +1256,13 @@ try {
     assert.equal(await page.locator('#open-in-d').isDisabled(), true);
     const before = await page.evaluate(() => window.printCalls);
     await page.keyboard.press('Control+p');
-    await until('window.print called', () => page.evaluate((n) => window.printCalls === n + 1, before));
+    // lowV4: flaky. Seen once: one page's canvas.toBlob (print-ui.js) took 6.7 s. The failure says how far the print got
+    await until('window.print called', async () => {
+      const got = await page.evaluate(() => ({ printCalls: window.printCalls, imgs: document.querySelectorAll('#print-root img').length,
+        msgs: document.querySelector('#msgs').textContent, visibility: document.visibilityState, focused: document.hasFocus() }));
+      assert(got.printCalls === before + 1, `got ${JSON.stringify({ before, ...got })}`);
+      return true;
+    });
     assert.equal(await page.locator('#print-root img').count(), 2);
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
   });

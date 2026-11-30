@@ -7,6 +7,7 @@ import { keepList } from './keep.js';
 import { horizontalWheel, wheelLine } from './wheel.js';
 import { pressAction, selectedText } from './text-select.js';
 import { isAi, isTiff, hasPdfHeader, NO_PDF_PART } from './ai-file.js';
+import { watchScale } from './scale-watch.js';
 
 // pdf.js is loaded on demand, so cold start does not parse its 400 KB; the TIFF decoder too (T13).
 const loadPdfjs = () => import('./vendor/pdfjs/pdf.min.mjs');
@@ -183,10 +184,11 @@ function sizeThumb(box, { w, h }) { box.style.height = (THUMB_W * h) / w + 'px';
 /** T22: a pdf.js `rotation` replaces the page's own, so the view turn is added to it. */
 const viewportOf = (t, page, scale) => page.getViewport({ scale, rotation: ((page.rotate ?? 0) + t.rot) % 360 });
 
-function paintThumbnail(t, i, slot) {
+function thumbScale(t, i) {
   const { w, h } = t.doc.pages[i];
-  paint(t, t.liveThumbs, i, slot, canvasScale(w, h, (THUMB_W / w) * dpr()));
+  return canvasScale(w, h, (THUMB_W / w) * dpr());
 }
+function paintThumbnail(t, i, slot) { paint(t, t.liveThumbs, i, slot, thumbScale(t, i)); }
 
 /** Keeps the drawn canvas and text layer in place until the replacement is ready. */
 async function paint(t, live, i, slot, scale) {
@@ -356,6 +358,12 @@ function update(defer = false) {
     const { w, h } = t.doc.pages[i], target = canvasScale(w, h, scale), rec = t.live.get(i);
     if (rec?.pending && rec.pending.scale !== target) cancelPending(rec);
     if (!delay && rec?.scale !== target && rec?.pending?.scale !== target) paint(t, t.live, i, t.slots[i], target);
+  }
+  // a drawn thumbnail follows the screen's scale (a tab kept drawn: when it is shown again)
+  for (const [i, rec] of t.liveThumbs) {
+    const target = thumbScale(t, i);
+    if (rec.pending && rec.pending.scale !== target) cancelPending(rec);
+    if (rec.scale !== target && rec.pending?.scale !== target) paintThumbnail(t, i, t.thumbEls[i].firstChild);
   }
   const n = currentPage(t.lay, scrollTop, clientHeight);
   if (document.activeElement !== pageBox && pageBox.value !== String(n + 1)) pageBox.value = n + 1;
@@ -585,3 +593,4 @@ function selectedPart(range, node) {
   return start < end ? [start, end] : null;
 }
 new ResizeObserver(() => { if (cur) cur.fit ? applyFit() : update(true); }).observe(view);
+watchScale(() => update()); // draws again only what has another scale now: nothing above the 2x cap

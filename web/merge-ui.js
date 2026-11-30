@@ -4,6 +4,7 @@ import {
 } from './merge.js';
 
 import { NO_PDF_PART, isAi, hasPdfHeader } from './ai-file.js';
+import { watchScale } from './scale-watch.js';
 
 export const filters = [{ name: 'PDF or AI', extensions: ['pdf', 'ai'] }]; // not OPEN_EXTS: a TIFF cannot be merged (T13)
 export const saveFilters = [{ name: 'PDF', extensions: ['pdf'] }]; // the merged file is always a .pdf
@@ -217,13 +218,7 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     paintPage();
   }
   addEventListener('resize', () => { if (preview.open) fitDialog(); });
-  // another screen scale with the same window size gives no resize; the query is for one scale, so watch again
-  (function watchScale() {
-    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
-      watchScale();
-      if (preview.open) fitDialog();
-    }, { once: true });
-  })();
+  watchScale(() => { if (preview.open) fitDialog(); });
 
   function paintPage() {
     previewThumb.job?.render?.cancel(); // the old picture stays until the new one is drawn
