@@ -37,12 +37,15 @@ test('printScale: a big page is capped by side, then by area, and the canvas sta
   assert(cw <= MAX_SIDE && cw * ch <= MAX_PIXELS);
 });
 
-test('pngBlob: the canvas encoded at once into a PNG blob with the same bytes; a canvas that cannot encode throws (lowV4)', async () => {
+test('pngBlob: the canvas encoded at once into a PNG blob with the same bytes; no data URL falls back to toBlob (lowV4)', async () => {
   const bytes = [137, 80, 78, 71, 0, 255];
   const blob = pngBlob({ toDataURL: (type) => `data:${type};base64,${Buffer.from(bytes).toString('base64')}` });
   assert.equal(blob.type, 'image/png');
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], bytes);
-  assert.throws(() => pngBlob({ toDataURL: () => 'data:,' }), /could not encode the page/);
+  // too big for a data URL: Chromium gives '' and toBlob still works
+  const big = new Blob(['big']);
+  assert.equal(await pngBlob({ toDataURL: () => '', toBlob: (done) => done(big) }), big);
+  await assert.rejects(pngBlob({ toDataURL: () => 'data:,', toBlob: (done) => done(null) }), /could not encode the page/);
 });
 
 test('printScale: a non-positive or non-finite page size throws', () => {

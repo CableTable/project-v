@@ -40,7 +40,7 @@ export function createPrint({ status, say }) {
         canvas.height = Math.ceil(vp.height);
         mine.task = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
         await mine.task.promise;
-        const blob = pngBlob(canvas);
+        const blob = await pngBlob(canvas);
         if (job !== mine) return;
         const size = `${w}pt ${h}pt`;
         if (!classes.has(size)) {
