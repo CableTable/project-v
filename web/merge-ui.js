@@ -208,7 +208,7 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     fitDialog();
   }
 
-  // Preview and magnifier: at open and on every window resize; the screen's scale may have changed too
+  // Preview and magnifier: at open, on every window resize and on a new screen scale
   function fitDialog() {
     previewThumb.dpr = devicePixelRatio;
     // magnifier, offset sizes: the room the dialog gives the page; clientWidth would lose a zoomed page's scrollbars.
@@ -217,6 +217,13 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     paintPage();
   }
   addEventListener('resize', () => { if (preview.open) fitDialog(); });
+  // another screen scale with the same window size gives no resize; the query is for one scale, so watch again
+  (function watchScale() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+      watchScale();
+      if (preview.open) fitDialog();
+    }, { once: true });
+  })();
 
   function paintPage() {
     previewThumb.job?.render?.cancel(); // the old picture stays until the new one is drawn

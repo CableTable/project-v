@@ -20,6 +20,8 @@ globalThis.document = {
 };
 globalThis.addEventListener = globalThis.removeEventListener = () => {}; // window listeners viewer.js adds at load (T17)
 globalThis.IntersectionObserver = globalThis.ResizeObserver = class { observe() {} unobserve() {} };
+globalThis.devicePixelRatio = 1; // merge-ui.js watches the screen's scale
+globalThis.matchMedia = () => ({ addEventListener() {} });
 
 const { openPdf } = await import('./web/viewer.js');
 const { createMergeWindow, saveFilters, filters } = await import('./web/merge-ui.js');

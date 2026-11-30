@@ -787,6 +787,15 @@ try {
     const name = basename(first), label = `${name} p1`;
     const cdp = await page.context().newCDPSession(page);
     const resize = (width, height, deviceScaleFactor) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+    // Only the screen's scale, never with a new size: at once, a CI runner told the page the size before the scale.
+    // Emulation announces a scale-only change at the next media change only, so make one.
+    const rescale = async (width, height, scale) => {
+      await resize(width, height, scale);
+      for (const colorScheme of ['dark', null]) {
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        await page.emulateMedia({ colorScheme });
+      }
+    };
     // fits: neither side is over its room and one side fills it; sharp: one canvas pixel per screen pixel
     const fits = (what, dialog, room) => until(what, async () => {
       const m = await dialog.locator('.merge-preview-page').evaluate((el, magnifier) => {
@@ -811,8 +820,10 @@ try {
         await page.screenshot({ path: `shots/lowV3-${scheme}.png` });
       }
       await page.emulateMedia({ colorScheme: null });
-      await resize(1024, 700, 2);
+      await rescale(900, 480, 2);
       await fits('Preview, another screen scale: fits and sharp', preview);
+      await resize(1024, 700, 2);
+      await fits('Preview, bigger window at that scale: fits and sharp', preview);
       await page.screenshot({ path: 'shots/lowV3-1024.png' });
       await page.keyboard.press('Escape');
       await preview.waitFor({ state: 'hidden' });
@@ -822,8 +833,10 @@ try {
       await merge.getByRole('button', { name: `Magnify ${label}`, exact: true }).click();
       const big = box(`Magnified ${label}`);
       await fits('magnifier opened: fits', big, 'magnifier');
-      await resize(900, 560, 2);
+      await rescale(1100, 750, 2);
       await fits('magnifier, another screen scale: fits and sharp', big, 'magnifier');
+      await resize(900, 560, 2);
+      await fits('magnifier, smaller window at that scale: fits and sharp', big, 'magnifier');
       await big.getByRole('button', { name: 'Close', exact: true }).click();
       await big.waitFor({ state: 'hidden' });
       await mode.uncheck();
