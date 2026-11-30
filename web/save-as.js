@@ -19,10 +19,12 @@ export function pickPages({ pages, range }, current, count) {
 }
 
 /** The copy's bytes. `file` is { name, pdf (pdf.js document) or bytes }; `rot` is the view's turn, `current` the page on screen. */
-export function saveBytes(file, choice, { current, count, rot }) {
+export async function saveBytes(file, choice, { current, count, rot }) {
+  // T23b: nothing to change, so the original file (forms, layers, title stay).
+  if (choice.pages === 'all' && !choice.rotation && choice.bookmarks) return file.bytes ?? file.pdf.getData();
   const rotate = choice.rotation ? rot : 0;
   const pages = pickPages(choice, current, count).map((pageIndex) => ({ file, pageIndex, rotate }));
-  return mergePdfs(pages, { bookmarkPerFile: false, keepBookmarks: choice.bookmarks });
+  return mergePdfs(pages, { bookmarkPerFile: false, keepBookmarks: choice.bookmarks, keepTitle: true });
 }
 
 const KEY = 'v.saveAs';
