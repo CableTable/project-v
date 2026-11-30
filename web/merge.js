@@ -90,21 +90,27 @@ export function setFilePages(files, pages, file, replacement) {
   return [...pages.slice(0, start), ...replacement, ...pages.slice(start + count)];
 }
 
-export function replacePageRange(files, pages, file, range) {
+/** "1-3, 7" -> 0-based page indices in the order typed (empty text: none). Throws on a bad part, a page outside 1..pageCount or a page twice. */
+export function parsePageRange(range, pageCount) {
   const indices = new Set();
   for (const part of range.trim() ? range.split(',') : []) {
     const match = /^(\d+)\s*(?:-\s*(\d+))?$/.exec(part.trim());
     const first = Number(match?.[1]), last = Number(match?.[2] ?? first);
-    if (!match || first < 1 || last < first || last > file.pageCount) {
-      throw new Error(`Use page numbers from 1 to ${file.pageCount}, e.g. 1, 3-5.`);
+    if (!match || first < 1 || last < first || last > pageCount) {
+      throw new Error(`Use page numbers from 1 to ${pageCount}, e.g. 1, 3-5.`);
     }
     for (let n = first; n <= last; n++) {
       if (indices.has(n - 1)) throw new Error('Enter each page only once.');
       indices.add(n - 1);
     }
   }
+  return [...indices];
+}
+
+export function replacePageRange(files, pages, file, range) {
+  const indices = parsePageRange(range, file.pageCount);
   const old = new Map(pages.filter((page) => page.file === file).map((page) => [page.pageIndex, page]));
-  const replacement = [...indices].map((pageIndex) => old.get(pageIndex) ?? { file, pageIndex, rotate: 0 });
+  const replacement = indices.map((pageIndex) => old.get(pageIndex) ?? { file, pageIndex, rotate: 0 });
   return setFilePages(files, pages, file, replacement);
 }
 

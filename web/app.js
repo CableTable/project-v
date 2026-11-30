@@ -9,6 +9,7 @@ import { canOpenInD, isOpenInDShortcut } from './open-in-d.js';
 import { OPEN_EXTS } from './ai-file.js';
 import { createPrint } from './print-ui.js';
 import { createCloseAsk, createConfirm } from './close-ask.js';
+import { canSaveAs, createSaveAsOptions, saveAs } from './save-as.js';
 
 const tauri = window.__TAURI__;
 const $ = (id) => document.getElementById(id);
@@ -26,6 +27,8 @@ function render() {
   print.cancel((doc) => doc !== now?.doc); // switching tabs stops a print that is still being prepared
   $('open-in-d').disabled = !canOpenInD(now);
   $('print').disabled = !now?.doc;
+  $('save-as').disabled = saving || !canSaveAs(now);
+  $('save-as').title = now?.doc && !canSaveAs(now) ? 'Save as works for PDF and .ai files' : 'Save as (Ctrl+Shift+S)';
   showFind(now?.doc ?? null);
   show(now?.doc ?? null);
   merge.show(now?.kind === 'merge');
@@ -179,6 +182,25 @@ async function openInD() {
 $('open-in-d').onclick = openInD;
 $('print').onclick = () => print.start(activeTab(tabs)?.doc);
 
+let saving = false; // T23: one Save as at a time
+const askSaveAs = createSaveAsOptions();
+async function saveCopy() {
+  const tab = activeTab(tabs);
+  if (!tauri || !canSaveAs(tab) || saving) return;
+  saving = true;
+  render();
+  try {
+    const target = await saveAs(tauri, tab, askSaveAs);
+    if (target) say(`Saved ${baseName(target)}`);
+  } catch (e) {
+    say(`Could not save a copy of ${tab.name}: ${e instanceof Error ? e.message : e}`);
+  } finally {
+    saving = false;
+    render();
+  }
+}
+$('save-as').onclick = saveCopy;
+
 async function pickFile() {
   if (!tauri) return;
   const path = await tauri.dialog.open({ filters: [{ name: 'PDF, AI or TIFF', extensions: OPEN_EXTS }] }); // null when cancelled
@@ -194,6 +216,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'tab') { e.preventDefault(); tabs = cycle(tabs, e.shiftKey ? -1 : 1); render(); }
   else if (k === 'w' && !e.shiftKey) { e.preventDefault(); if (now) close(now.id); }
   else if (k === 'p') { e.preventDefault(); print.start(now?.doc); } // always: else WebView2 prints the app UI
+  else if (k === 's') { e.preventDefault(); saveCopy(); } // Ctrl+S and Ctrl+Shift+S; always: else WebView2 saves the app page
 });
 document.addEventListener('dragover', (e) => e.preventDefault()); // without this the drop is refused
 document.addEventListener('drop', (e) => {
@@ -215,7 +238,7 @@ if (tauri) {
     ask: () => askClose,
     count: () => tabs.list.length,
     dirty: () => merge.hasFiles(),
-    asking: () => askUser.open(),
+    asking: () => askUser.open() || askSaveAs.open(),
     api: {
       exit: async () => {
         if (merge.hasFiles() && !await askUser('Discard merge?', 'Discard')) return;

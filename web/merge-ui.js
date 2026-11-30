@@ -181,7 +181,7 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
   }, { passive: false });
   preview.onkeydown = (event) => {
     event.stopPropagation(); // no Ctrl+W / Ctrl+Tab under the box
-    if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'p') event.preventDefault(); // else WebView2 prints the app UI
+    if (event.ctrlKey && !event.altKey && ['p', 's'].includes(event.key.toLowerCase())) event.preventDefault(); // else WebView2 prints / saves the app UI
   };
   document.body.append(preview);
 

@@ -331,7 +331,7 @@ try {
       });
       assert.equal(wide.barH, 40, `bar is ${wide.barH}px tall, not 40`);
       assert(wide.centre <= 40, `island centre is ${wide.centre}px off the bar centre`);
-      assert(wide.icons.length === 13, `only ${wide.icons.length} icon buttons`);
+      assert(wide.icons.length === 14, `only ${wide.icons.length} icon buttons`);
       for (const i of wide.icons) {
         assert(i.w === 32 && i.h === 32, `${i.id} is ${i.w}x${i.h}, not 32x32`);
         assert(i.svg && i.title.trim(), `${i.id}: svg ${i.svg}, title '${i.title}'`);
@@ -1373,6 +1373,89 @@ try {
     });
     assert.equal(await page.locator('#print-root img').count(), 2);
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  });
+
+  await step('Save as: Current page writes a 1-page PDF with the view turn; bad range, own path, .tif and Merge tabs refused (T23)', async () => {
+    const button = page.locator('#save-as'), box = page.locator('#save-as-ask'), save = box.getByRole('button', { name: 'Save', exact: true });
+    const selected = (name) => page.getByRole('tab', { selected: true }).getByText(name, { exact: true }).waitFor();
+    const target = join(root, 'out', 'saved.pdf');
+    const shape = async () => (await PDFDocument.load(await readFile(target))).getPages().map((p) => [p.getWidth(), p.getRotation().angle]);
+    const off = async (what) => {
+      assert.equal(await button.isDisabled(), true, `${what}: the icon is enabled`);
+      for (const key of ['Control+s', 'Control+Shift+S']) {
+        await page.keyboard.press(key);
+        assert.equal(await box.isVisible(), false, `${what}: ${key} opened the box`);
+      }
+    };
+
+    await selected('scan.tif'); // left by the step before
+    await off('a .tif tab');
+    assert.equal(await button.getAttribute('title'), 'Save as works for PDF and .ai files');
+    await page.locator('#merge').click();
+    await mergeView().waitFor();
+    await off('the Merge tab');
+    await page.keyboard.press('Control+w');
+    await mergeView().waitFor({ state: 'hidden' });
+
+    await launch(exe, await fixture(join(root, 'save-source.pdf'), 3, [2]));
+    await selected('save-source.pdf');
+    await rendered(page, 1);
+    assert.equal(await button.isDisabled(), false);
+    await page.keyboard.press('Control+]'); // view turn 90
+    await page.locator('#page').fill('2');
+    await page.locator('#page').press('Enter');
+    await until("page box is '2'", async () => await page.locator('#page').inputValue() === '2');
+
+    await button.click();
+    await box.waitFor();
+    assert.equal(await button.isDisabled(), true, 'enabled while a Save as runs');
+    await box.getByRole('textbox', { name: 'Page range' }).fill('9');
+    assert.equal(await box.getByRole('alert').textContent(), 'Use page numbers from 1 to 3, e.g. 1, 3-5.');
+    assert.equal(await save.isDisabled(), true, 'Save is enabled with a bad range');
+    await page.keyboard.press('Enter');
+    assert.equal(await box.isVisible(), true, 'Enter saved a bad range');
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.screenshot({ path: `shots/T23-${scheme}.png` });
+      }
+      await page.emulateMedia({ colorScheme: null });
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 700, deviceScaleFactor: 1, mobile: false });
+      await page.screenshot({ path: 'shots/T23-1024.png' });
+      assert.equal(await page.locator('.bar').evaluate((el) => el.getBoundingClientRect().height), 40, 'the toolbar wraps at 1024px');
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+      await page.emulateMedia({ colorScheme: null });
+    }
+    await box.getByRole('radio', { name: 'Current page (2)' }).check();
+    assert.equal(await box.getByRole('alert').textContent(), '');
+    await box.getByRole('checkbox', { name: 'Keep view rotation' }).check();
+    await save.click();
+    await page.locator('#msgs').getByText('Saved saved.pdf', { exact: true }).waitFor();
+    assert.deepEqual(await shape(), [[360, 90]], 'page 2 alone, turned like the view');
+    await checkMerged(target, 1);
+    await selected('save-source.pdf'); // the tab stays on the original
+    assert.equal(await button.isDisabled(), false);
+
+    // the last choices come back; saving the copy over itself is refused
+    await launch(exe, target);
+    await selected('saved.pdf');
+    await rendered(page, 1);
+    const before = await readFile(target);
+    await page.keyboard.press('Control+s');
+    await box.waitFor();
+    assert.equal(await box.getByRole('radio', { name: 'Current page (1)' }).isChecked(), true);
+    assert.equal(await box.getByRole('checkbox', { name: 'Keep view rotation' }).isChecked(), true);
+    assert.equal(await box.getByRole('checkbox', { name: 'Keep bookmarks' }).isChecked(), true);
+    await page.keyboard.press('Enter');
+    await page.locator('#msgs').getByText('Choose a different save location. saved.pdf is the open file.').waitFor();
+    assert((await readFile(target)).equals(before), 'the open file was written');
+    await page.keyboard.press('Control+s');
+    await box.waitFor();
+    await page.keyboard.press('Escape');
+    await box.waitFor({ state: 'hidden' });
+    assert.equal(await button.isDisabled(), false);
   });
 
   if (timingPdf) await step('time viewer with --pdf', async () => {
