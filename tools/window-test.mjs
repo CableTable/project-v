@@ -1256,7 +1256,7 @@ try {
     assert.equal(await page.locator('#open-in-d').isDisabled(), true);
     const before = await page.evaluate(() => window.printCalls);
     await page.keyboard.press('Control+p');
-    // lowV4: flaky. Seen once: one page's canvas.toBlob (print-ui.js) took 6.7 s. The failure says how far the print got
+    // the failure says how far the print got
     await until('window.print called', async () => {
       const got = await page.evaluate(() => ({ printCalls: window.printCalls, imgs: document.querySelectorAll('#print-root img').length,
         msgs: document.querySelector('#msgs').textContent, visibility: document.visibilityState, focused: document.hasFocus() }));

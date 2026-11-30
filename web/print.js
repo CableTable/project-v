@@ -8,6 +8,18 @@ export const pageCss = ({ width, height }) => ({ w: Math.round(width * 100) / 10
 /** The dpi for a document: 300, or 150 over 100 pages (memory: every page's PNG is held until the dialog closes). */
 export const dpiFor = (pageCount) => pageCount > BIG_DOC_PAGES ? BIG_DPI : PRINT_DPI;
 
+/**
+ * The canvas as a PNG Blob, encoded now. Not canvas.toBlob: Chromium encodes that one in idle time and a busy page can hold it back for 6.7 s.
+ * shortcut: blocks for the encode and a PNG too long for one JS string fails; move to a worker if printing very large pages stalls or errors.
+ */
+export function pngBlob(canvas) {
+  const url = canvas.toDataURL('image/png'), head = 'data:image/png;base64,';
+  if (!url.startsWith(head)) throw new Error('could not encode the page'); // 'data:,' when it cannot
+  const bin = atob(url.slice(head.length)), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: 'image/png' });
+}
+
 /** pdf.js render scale for a page of w x h pt at `dpi`; lowered for this page only when the canvas would pass the limits. */
 export function printScale(w, h, dpi = PRINT_DPI) {
   if (!(w > 0 && h > 0)) throw new RangeError('page size must be positive');

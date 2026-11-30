@@ -1,6 +1,6 @@
 // print-ui.js — Print (T11): every page of the current tab is drawn one after another (one canvas reused) at 300 dpi into #print-root as one <img> (PNG blob URL)
 // per page; app.css shows only #print-root when printing, one named @page per page size so each sheet is 1:1 and follows its page's orientation.
-import { pageCss, dpiFor, printScale, PRINT_DPI } from './print.js';
+import { pageCss, dpiFor, printScale, pngBlob, PRINT_DPI } from './print.js';
 
 /** `status(text | null)` is the line in #msgs, `say(text)` a dismissable note. start(handle) prints that handle's pages. */
 export function createPrint({ status, say }) {
@@ -40,7 +40,7 @@ export function createPrint({ status, say }) {
         canvas.height = Math.ceil(vp.height);
         mine.task = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
         await mine.task.promise;
-        const blob = await new Promise((done, fail) => canvas.toBlob((b) => b ? done(b) : fail(new Error('could not encode the page')), 'image/png'));
+        const blob = pngBlob(canvas);
         if (job !== mine) return;
         const size = `${w}pt ${h}pt`;
         if (!classes.has(size)) {

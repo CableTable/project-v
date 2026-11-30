@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pageCss, dpiFor, printScale, MAX_SIDE, MAX_PIXELS } from './web/print.js';
+import { pageCss, dpiFor, printScale, pngBlob, MAX_SIDE, MAX_PIXELS } from './web/print.js';
 
 const canvas = (w, h, s) => [Math.ceil(w * s), Math.ceil(h * s)];
 
@@ -35,6 +35,14 @@ test('printScale: a big page is capped by side, then by area, and the canvas sta
   const wide = printScale(14400, 9000); // both limits bite; the smaller wins
   [cw, ch] = canvas(14400, 9000, wide);
   assert(cw <= MAX_SIDE && cw * ch <= MAX_PIXELS);
+});
+
+test('pngBlob: the canvas encoded at once into a PNG blob with the same bytes; a canvas that cannot encode throws (lowV4)', async () => {
+  const bytes = [137, 80, 78, 71, 0, 255];
+  const blob = pngBlob({ toDataURL: (type) => `data:${type};base64,${Buffer.from(bytes).toString('base64')}` });
+  assert.equal(blob.type, 'image/png');
+  assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], bytes);
+  assert.throws(() => pngBlob({ toDataURL: () => 'data:,' }), /could not encode the page/);
 });
 
 test('printScale: a non-positive or non-finite page size throws', () => {
