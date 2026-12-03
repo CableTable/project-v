@@ -14,6 +14,7 @@ import { makeTiff } from './tiff-fixture.mjs';
 const port = 9243;
 const endpoint = `http://127.0.0.1:${port}`;
 const appUrl = 'http://tauri.localhost/';
+const longFrameMs = 50;
 // A cold hosted runner creates the WebView2 profile on first start: allow longer there.
 const timeout = process.env.GITHUB_ACTIONS === 'true' ? 60_000 : 15_000;
 const children = new Map();
@@ -161,7 +162,7 @@ async function rescale(page, cdp, width, height, deviceScaleFactor) {
 }
 
 async function viewerTimings(page) {
-  const samples = await page.locator('#view').evaluate(async (view) => {
+  const { samples, pinchFrames, beforePinch, afterPinch, duringBurst } = await page.locator('#view').evaluate(async (view) => {
     const frame = () => new Promise((done) => requestAnimationFrame(done));
     const settle = () => new Promise((done) => setTimeout(done, 650));
     const zoom = (deltaY) => {
@@ -190,14 +191,35 @@ async function viewerTimings(page) {
       if (i % 6 === 0) zoom(i % 12 ? 100 : -100);
       pan(i % 2 ? -80 : 80, i % 2 ? -80 : 80);
     });
+    await settle();
+    const scale = () => parseFloat(view.querySelector('#pages').style.getPropertyValue('--scale-factor'));
+    const beforePinch = scale(), pinchFrames = [];
+    let last = await frame(), duringBurst;
+    for (let i = 0; i < 40; i += 4) {
+      for (let j = 0; j < 4; j++) zoom(-2);
+      if (i === 0) duringBurst = scale();
+      const now = await frame();
+      pinchFrames.push(now - last);
+      last = now;
+    }
+    pinchFrames.push(await frame() - last);
+    const afterPinch = scale();
     for (let i = 0; i < 12; i++) zoom(-100);
     await settle();
     const scroll = await measure(36, (i) => pan(i % 18 < 9 ? 420 : -420, i % 18 < 9 ? 240 : -240));
-    return [['Zoom step', steps], ['Pan between zoom steps', mixed], ['Pan at settled zoom', scroll]];
+    return {
+      samples: [['Zoom step', steps], ['Pan between zoom steps', mixed], ['Pan at settled zoom', scroll]],
+      pinchFrames, beforePinch, afterPinch, duringBurst,
+    };
   });
   for (const [label, times] of samples) {
     console.log(`${label} (two frames, median/p95): ${times[Math.floor(times.length / 2)].toFixed(1)}/${times[Math.ceil(times.length * 0.95) - 1].toFixed(1)} ms`);
   }
+  const longest = Math.max(...pinchFrames), factor = afterPinch / beforePinch;
+  console.log(`Pinch zoom (40 events, factor/longest frame): ${factor.toFixed(3)}x/${longest.toFixed(1)} ms`);
+  assert.equal(duringBurst, beforePinch, 'pinch zoom waits for the frame');
+  assert(Math.abs(factor - 1.1 ** (80 / 50)) < 1e-10, `unexpected pinch zoom factor: ${factor}`);
+  assert(longest <= longFrameMs, `pinch frame ${longest.toFixed(1)} ms exceeds ${longFrameMs} ms`);
 }
 
 async function checkMerged(path, pages) {
