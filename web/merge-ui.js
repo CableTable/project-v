@@ -5,6 +5,7 @@ import {
 
 import { NO_PDF_PART, isAi, hasPdfHeader } from './ai-file.js';
 import { screenScale, watchScale } from './scale-watch.js';
+import { wheelZoomFactor } from './wheel.js';
 
 export const filters = [{ name: 'PDF or AI', extensions: ['pdf', 'ai'] }]; // not OPEN_EXTS: a TIFF cannot be merged (T13)
 export const saveFilters = [{ name: 'PDF', extensions: ['pdf'] }]; // the merged file is always a .pdf
@@ -12,7 +13,7 @@ const el = (tag, text = '') => Object.assign(document.createElement(tag), { text
 const button = (text, run) => Object.assign(el('button', text), { type: 'button', onclick: run });
 const ZOOM_ICON = 'M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12z M20 20l-4.2-4.2 M8.5 11h5 M11 8.5v5';
 const TRASH_ICON = 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5';
-const MIN_ZOOM = 0.25, MAX_ZOOM = 4, BUTTON_ZOOM = 1.25, WHEEL_ZOOM = 1.1; // magnifier: 1 = the page fits the window
+const MIN_ZOOM = 0.25, MAX_ZOOM = 4, BUTTON_ZOOM = 1.25; // magnifier: 1 = the page fits the window
 function iconButton(d, run) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -159,6 +160,7 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
   const previewThumb = { box: previewBox };
   // The magnifier (page mode) is this dialog too: full window, zoom and rotate before Close.
   let zoom = 1, fit;
+  let wheelZoom = null;
   for (const [text, label, run] of [
     ['−', 'Zoom out', () => zoomBy(1 / BUTTON_ZOOM)], ['+', 'Zoom in', () => zoomBy(BUTTON_ZOOM)],
     ['↺', 'Rotate left', () => turnMagnified(-1)], ['↻', 'Rotate right', () => turnMagnified(1)],
@@ -177,7 +179,20 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
     if (!event.ctrlKey) return;
     event.preventDefault(); // no page zoom of the whole window
     event.stopPropagation();
-    if (!magnifierTools.hidden && event.deltaY) zoomBy(event.deltaY < 0 ? WHEEL_ZOOM : 1 / WHEEL_ZOOM);
+    if (!preview.open || magnifierTools.hidden) return;
+    const { deltaMode, deltaY } = event;
+    const factor = wheelZoomFactor(deltaY, deltaMode);
+    if (factor === 1) return;
+    if (wheelZoom) {
+      wheelZoom.factor *= factor;
+      return;
+    }
+    const batch = wheelZoom = { factor };
+    requestAnimationFrame(() => {
+      if (wheelZoom !== batch) return;
+      wheelZoom = null;
+      if (preview.open) zoomBy(batch.factor);
+    });
   }, { passive: false });
   preview.onkeydown = (event) => {
     event.stopPropagation(); // no Ctrl+W / Ctrl+Tab under the box
@@ -186,6 +201,7 @@ export function createMergeWindow({ tauri, fromPath, fromFile, openResult, askUs
   document.body.append(preview);
 
   function openDialog(label, magnifier) {
+    wheelZoom = null;
     clearThumb(previewThumb);
     preview.setAttribute('aria-label', label);
     preview.classList.toggle('merge-magnifier', magnifier);

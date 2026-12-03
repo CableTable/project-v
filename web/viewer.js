@@ -4,7 +4,7 @@ import { makeDoc, layout, visibleRange, currentPage, scrollTopFor, anchorAt, yOf
 import { rangesForHits, textNodes } from './find-layer.js';
 import { buildPageLists, THUMB_W } from './page-lists.js';
 import { keepList } from './keep.js';
-import { horizontalWheel, wheelLine } from './wheel.js';
+import { horizontalWheel, wheelLine, wheelZoomFactor } from './wheel.js';
 import { pressAction, selectedText } from './text-select.js';
 import { isAi, isTiff, hasPdfHeader, NO_PDF_PART } from './ai-file.js';
 import { screenScale, watchScale } from './scale-watch.js';
@@ -12,11 +12,12 @@ import { screenScale, watchScale } from './scale-watch.js';
 // pdf.js is loaded on demand, so cold start does not parse its 400 KB; the TIFF decoder too (T13).
 const loadPdfjs = () => import('./vendor/pdfjs/pdf.min.mjs');
 const loadTiff = () => import('./tiff-doc.js');
-const WHEEL_ZOOM = 1.1, KEY_ZOOM = 1.25, SIZE_BATCH = 50;
+const KEY_ZOOM = 1.25, SIZE_BATCH = 50;
 const $ = (id) => document.getElementById(id);
 const view = $('view'), pages = $('pages'), thumbs = $('thumbs'), pageBox = $('page');
 
 let cur = null, side = true, queued = false, wheelLog = null, selecting = false;
+let wheelZoom = null;
 let instant = true, kept = []; // T15: with `instant` on, `kept` (most recent first, `cur` included) are the 5 handles whose drawn pages stay while in the background
 pages.style.setProperty('--gap', GAP + 'px');
 pages.style.setProperty('--pad', PAD + 'px');
@@ -61,6 +62,7 @@ async function loadPdf(name, bytes) {
  *  unless "Instant tab switching" is on and it is one of the 5 most recent (then they stay drawn, only pending renders stop). */
 export function show(t) {
   if (t === cur) return;
+  wheelZoom = null;
   if (cur) {
     clearTimeout(cur.repaintTimer);
     cur.repaintTimer = null;
@@ -480,8 +482,23 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('wheel', (e) => {
   if (!e.ctrlKey) return;
   e.preventDefault(); // no page zoom of the whole window
-  const r = view.getBoundingClientRect();
-  zoomStep(e.deltaY < 0 ? WHEEL_ZOOM : 1 / WHEEL_ZOOM, e.clientX - r.left, e.clientY - r.top);
+  const { deltaMode, deltaY, clientX, clientY } = e;
+  const factor = wheelZoomFactor(deltaY, deltaMode);
+  if (!cur || factor === 1) return;
+  if (wheelZoom) {
+    wheelZoom.factor *= factor;
+    wheelZoom.clientX = clientX;
+    wheelZoom.clientY = clientY;
+    return;
+  }
+  const batch = wheelZoom = { factor, clientX, clientY };
+  requestAnimationFrame(() => {
+    if (wheelZoom !== batch) return;
+    wheelZoom = null;
+    if (batch.factor === 1) return;
+    const r = view.getBoundingClientRect();
+    zoomStep(batch.factor, batch.clientX - r.left, batch.clientY - r.top);
+  });
 }, { passive: false });
 const scrollWheel = horizontalWheel(view);
 view.addEventListener('wheel', (e) => {

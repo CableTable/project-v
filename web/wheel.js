@@ -10,6 +10,13 @@ export function wheelDistance({ deltaMode, deltaX, deltaY, shiftKey, ctrlKey }, 
   return dx * (deltaMode === 1 ? 16 : deltaMode === 2 ? pageWidth : 1);
 }
 
+/** Ctrl+wheel zoom factor: one notch for coarse input, proportional for small pixel deltas. */
+export function wheelZoomFactor(deltaY, deltaMode) {
+  if (!deltaY) return 1;
+  if (Math.abs(deltaY) >= 50 || deltaMode === 1 || deltaMode === 2) return deltaY < 0 ? 1.1 : 1 / 1.1;
+  return 1.1 ** (-deltaY / 50);
+}
+
 /** The wheel handler of `view`: returns 'direct' when it scrolled the event, else 'none'. */
 export function horizontalWheel(view) {
   let carry = 0; // the sub-pixel rest the view rounded away, so a slow hi-res thumb wheel still moves

@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { horizontalWheel, wheelDistance, wheelLine } from './web/wheel.js';
+import { horizontalWheel, wheelDistance, wheelLine, wheelZoomFactor } from './web/wheel.js';
+
+test('Ctrl+wheel notches stay at 10% and zero delta does not zoom', () => {
+  assert.equal(wheelZoomFactor(-100, 0), 1.1);
+  assert.equal(wheelZoomFactor(100, 0), 1 / 1.1);
+  assert.equal(wheelZoomFactor(-50, 0), 1.1);
+  assert.equal(wheelZoomFactor(0, 0), 1);
+  assert.equal(wheelZoomFactor(0, 1), 1);
+  assert.equal(wheelZoomFactor(-3, 1), 1.1);
+  assert.equal(wheelZoomFactor(1, 2), 1 / 1.1);
+});
+
+test('twenty small pinch deltas zoom in one notch in small steps', () => {
+  const step = wheelZoomFactor(-2.5, 0);
+  assert.ok(step > 1 && step < 1.01, `pinch step ${step} must be between 1 and 1.01`);
+  assert.ok(Math.abs(step ** 20 - 1.1) < 1e-10);
+});
 
 // A fake view: scrollLeft snaps to device pixels and stops at the edges, like Chromium's. Frames are 16 ms of simulated time
 // (no real waiting). The browser's own scroll of an event nobody prevented lands `nativeAfter` frames later (Infinity: never,
